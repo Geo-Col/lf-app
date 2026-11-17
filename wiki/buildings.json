@@ -839,7 +839,7 @@
 },
 {
 "level": 105,
-"cost": 450000,
+"cost": 440000,
 "res": "dark",
 "req": 12,
 "hall": "hero hall",
@@ -847,7 +847,7 @@
 },
 {
 "level": 106,
-"cost": 460000,
+"cost": 445000,
 "res": "dark",
 "req": 12,
 "hall": "hero hall",
@@ -855,7 +855,7 @@
 },
 {
 "level": 107,
-"cost": 470000,
+"cost": 450000,
 "res": "dark",
 "req": 12,
 "hall": "hero hall",
@@ -863,7 +863,7 @@
 },
 {
 "level": 108,
-"cost": 475000,
+"cost": 455000,
 "res": "dark",
 "req": 12,
 "hall": "hero hall",
@@ -871,7 +871,7 @@
 },
 {
 "level": 109,
-"cost": 485000,
+"cost": 460000,
 "res": "dark",
 "req": 12,
 "hall": "hero hall",
@@ -879,11 +879,46 @@
 },
 {
 "level": 110,
-"cost": 490000,
+"cost": 465000,
 "res": "dark",
 "req": 12,
 "hall": "hero hall",
 "time": 691200
+},
+{
+"level": 111,
+"cost": 500000,
+"res": "dark",
+"req": 13,
+"hall": "hero hall"
+},
+{
+"level": 112,
+"cost": 505000,
+"res": "dark",
+"req": 13,
+"hall": "hero hall"
+},
+{
+"level": 113,
+"cost": 510000,
+"res": "dark",
+"req": 13,
+"hall": "hero hall"
+},
+{
+"level": 114,
+"cost": 515000,
+"res": "dark",
+"req": 13,
+"hall": "hero hall"
+},
+{
+"level": 115,
+"cost": 520000,
+"res": "dark",
+"req": 13,
+"hall": "hero hall"
 }
 ],
 "ids": [
@@ -1730,7 +1765,7 @@
 },
 {
 "level": 105,
-"cost": 450000,
+"cost": 440000,
 "res": "dark",
 "req": 12,
 "hall": "hero hall",
@@ -1738,7 +1773,7 @@
 },
 {
 "level": 106,
-"cost": 460000,
+"cost": 445000,
 "res": "dark",
 "req": 12,
 "hall": "hero hall",
@@ -1746,7 +1781,7 @@
 },
 {
 "level": 107,
-"cost": 470000,
+"cost": 450000,
 "res": "dark",
 "req": 12,
 "hall": "hero hall",
@@ -1754,7 +1789,7 @@
 },
 {
 "level": 108,
-"cost": 475000,
+"cost": 455000,
 "res": "dark",
 "req": 12,
 "hall": "hero hall",
@@ -1762,7 +1797,7 @@
 },
 {
 "level": 109,
-"cost": 485000,
+"cost": 460000,
 "res": "dark",
 "req": 12,
 "hall": "hero hall",
@@ -1770,11 +1805,46 @@
 },
 {
 "level": 110,
-"cost": 490000,
+"cost": 465000,
 "res": "dark",
 "req": 12,
 "hall": "hero hall",
 "time": 691200
+},
+{
+"level": 111,
+"cost": 500000,
+"res": "dark",
+"req": 13,
+"hall": "hero hall"
+},
+{
+"level": 112,
+"cost": 505000,
+"res": "dark",
+"req": 13,
+"hall": "hero hall"
+},
+{
+"level": 113,
+"cost": 510000,
+"res": "dark",
+"req": 13,
+"hall": "hero hall"
+},
+{
+"level": 114,
+"cost": 515000,
+"res": "dark",
+"req": 13,
+"hall": "hero hall"
+},
+{
+"level": 115,
+"cost": 520000,
+"res": "dark",
+"req": 13,
+"hall": "hero hall"
 }
 ],
 "ids": [
@@ -2917,6 +2987,41 @@
 "req": 12,
 "hall": "hero hall",
 "time": 691200
+},
+{
+"level": 56,
+"cost": 0,
+"res": "dark",
+"req": 13,
+"hall": "hero hall"
+},
+{
+"level": 57,
+"cost": 0,
+"res": "dark",
+"req": 13,
+"hall": "hero hall"
+},
+{
+"level": 58,
+"cost": 0,
+"res": "dark",
+"req": 13,
+"hall": "hero hall"
+},
+{
+"level": 59,
+"cost": 0,
+"res": "dark",
+"req": 13,
+"hall": "hero hall"
+},
+{
+"level": 60,
+"cost": 0,
+"res": "dark",
+"req": 13,
+"hall": "hero hall"
 }
 ],
 "ids": [
@@ -4073,41 +4178,76 @@
 "level": 1,
 "cost": 0,
 "res": "elixir",
-"req": 0,
-"hall": "none",
+"req": 18,
+"hall": "town hall",
 "time": 0
 },
 {
 "level": 2,
-"cost": 18000000,
+"cost": 13000000,
 "res": "elixir",
-"req": 0,
-"hall": "none",
+"req": 18,
+"hall": "town hall",
 "time": 604800
 },
 {
 "level": 3,
-"cost": 22000000,
+"cost": 16000000,
 "res": "elixir",
-"req": 0,
-"hall": "none",
+"req": 18,
+"hall": "town hall",
 "time": 777600
 },
 {
 "level": 4,
-"cost": 26000000,
+"cost": 19000000,
 "res": "elixir",
-"req": 0,
-"hall": "none",
+"req": 18,
+"hall": "town hall",
 "time": 950400
 },
 {
 "level": 5,
+"cost": 21500000,
+"res": "elixir",
+"req": 18,
+"hall": "town hall",
+"time": 1123200
+},
+{
+"level": 6,
+"cost": 24000000,
+"res": "elixir",
+"req": 19,
+"hall": "town hall"
+},
+{
+"level": 7,
+"cost": 25000000,
+"res": "elixir",
+"req": 19,
+"hall": "town hall"
+},
+{
+"level": 8,
+"cost": 26000000,
+"res": "elixir",
+"req": 19,
+"hall": "town hall"
+},
+{
+"level": 9,
+"cost": 27000000,
+"res": "elixir",
+"req": 19,
+"hall": "town hall"
+},
+{
+"level": 10,
 "cost": 28000000,
 "res": "elixir",
-"req": 0,
-"hall": "none",
-"time": 1123200
+"req": 19,
+"hall": "town hall"
 }
 ],
 "ids": [
@@ -4285,7 +4425,7 @@
 },
 {
 "level": 15,
-"cost": 18000000,
+"cost": 17000000,
 "res": "elixir",
 "req": 17,
 "hall": "town hall",
@@ -4293,11 +4433,18 @@
 },
 {
 "level": 16,
-"cost": 27000000,
+"cost": 25000000,
 "res": "elixir",
 "req": 18,
 "hall": "town hall",
 "time": 1382400
+},
+{
+"level": 17,
+"cost": 30500000,
+"res": "elixir",
+"req": 19,
+"hall": "town hall"
 }
 ],
 "ids": [
@@ -4777,11 +4924,18 @@
 },
 {
 "level": 9,
-"cost": 24000000,
+"cost": 16000000,
 "res": "elixir",
 "req": 16,
 "hall": "town hall",
 "time": 777600
+},
+{
+"level": 10,
+"cost": 18500000,
+"res": "elixir",
+"req": 17,
+"hall": "town hall"
 }
 ],
 "ids": [
@@ -4980,6 +5134,13 @@
 "req": 18,
 "hall": "town hall",
 "time": 1209600
+},
+{
+"level": 15,
+"cost": 31500000,
+"res": "elixir",
+"req": 19,
+"hall": "town hall"
 }
 ],
 "ids": [
@@ -5701,7 +5862,7 @@
 "res": "gold",
 "req": 4,
 "hall": "town hall",
-"time": 237600
+"time": 93600
 },
 {
 "level": 2,
@@ -5709,7 +5870,7 @@
 "res": "gold",
 "req": 4,
 "hall": "town hall",
-"time": 367200
+"time": 147600
 },
 {
 "level": 3,
@@ -5769,7 +5930,7 @@
 },
 {
 "level": 10,
-"cost": 5000000,
+"cost": 3800000,
 "res": "gold",
 "req": 12,
 "hall": "town hall",
@@ -5777,7 +5938,7 @@
 },
 {
 "level": 11,
-"cost": 5600000,
+"cost": 4000000,
 "res": "gold",
 "req": 13,
 "hall": "town hall",
@@ -5785,7 +5946,7 @@
 },
 {
 "level": 12,
-"cost": 6500000,
+"cost": 5000000,
 "res": "gold",
 "req": 14,
 "hall": "town hall",
@@ -5801,7 +5962,7 @@
 },
 {
 "level": 14,
-"cost": 9000000,
+"cost": 8500000,
 "res": "gold",
 "req": 16,
 "hall": "town hall",
@@ -5809,7 +5970,7 @@
 },
 {
 "level": 15,
-"cost": 15000000,
+"cost": 13500000,
 "res": "gold",
 "req": 17,
 "hall": "town hall",
@@ -5817,11 +5978,18 @@
 },
 {
 "level": 16,
-"cost": 26000000,
+"cost": 18500000,
 "res": "gold",
 "req": 18,
 "hall": "town hall",
 "time": 1144800
+},
+{
+"level": 17,
+"cost": 28500000,
+"res": "gold",
+"req": 19,
+"hall": "town hall"
 }
 ],
 "ids": [
@@ -6054,7 +6222,7 @@
 "res": "gold",
 "req": 7,
 "hall": "town hall",
-"time": 388800
+"time": 154800
 },
 {
 "level": 2,
@@ -6062,7 +6230,7 @@
 "res": "gold",
 "req": 7,
 "hall": "town hall",
-"time": 561600
+"time": 223200
 },
 {
 "level": 3,
@@ -6122,7 +6290,7 @@
 },
 {
 "level": 10,
-"cost": 3000000,
+"cost": 2500000,
 "res": "gold",
 "req": 12,
 "hall": "town hall",
@@ -6130,7 +6298,7 @@
 },
 {
 "level": 11,
-"cost": 3100000,
+"cost": 2800000,
 "res": "gold",
 "req": 13,
 "hall": "town hall",
@@ -6138,7 +6306,7 @@
 },
 {
 "level": 12,
-"cost": 3700000,
+"cost": 3000000,
 "res": "gold",
 "req": 13,
 "hall": "town hall",
@@ -6146,7 +6314,7 @@
 },
 {
 "level": 13,
-"cost": 5100000,
+"cost": 4400000,
 "res": "gold",
 "req": 14,
 "hall": "town hall",
@@ -6162,7 +6330,7 @@
 },
 {
 "level": 15,
-"cost": 8200000,
+"cost": 7000000,
 "res": "gold",
 "req": 16,
 "hall": "town hall",
@@ -6170,7 +6338,7 @@
 },
 {
 "level": 16,
-"cost": 15000000,
+"cost": 13500000,
 "res": "gold",
 "req": 17,
 "hall": "town hall",
@@ -6178,11 +6346,18 @@
 },
 {
 "level": 17,
-"cost": 25000000,
+"cost": 16500000,
 "res": "gold",
 "req": 18,
 "hall": "town hall",
 "time": 1123200
+},
+{
+"level": 18,
+"cost": 27500000,
+"res": "gold",
+"req": 19,
+"hall": "town hall"
 }
 ],
 "ids": [
@@ -6316,7 +6491,7 @@
 "res": "gold",
 "req": 9,
 "hall": "town hall",
-"time": 475200
+"time": 190800
 },
 {
 "level": 2,
@@ -6324,7 +6499,7 @@
 "res": "gold",
 "req": 9,
 "hall": "town hall",
-"time": 648000
+"time": 259200
 },
 {
 "level": 3,
@@ -6672,7 +6847,7 @@
 "res": "gold",
 "req": 1,
 "hall": "town hall",
-"time": 345600
+"time": 136800
 },
 {
 "level": 2,
@@ -6680,7 +6855,7 @@
 "res": "gold",
 "req": 14,
 "hall": "town hall",
-"time": 518400
+"time": 208800
 },
 {
 "level": 3,
@@ -6692,7 +6867,7 @@
 },
 {
 "level": 4,
-"cost": 6000000,
+"cost": 5000000,
 "res": "gold",
 "req": 14,
 "hall": "town hall",
@@ -6700,7 +6875,7 @@
 },
 {
 "level": 5,
-"cost": 7000000,
+"cost": 5500000,
 "res": "gold",
 "req": 15,
 "hall": "town hall",
@@ -6708,7 +6883,7 @@
 },
 {
 "level": 6,
-"cost": 8000000,
+"cost": 7000000,
 "res": "gold",
 "req": 16,
 "hall": "town hall",
@@ -6716,7 +6891,7 @@
 },
 {
 "level": 7,
-"cost": 15500000,
+"cost": 13500000,
 "res": "gold",
 "req": 17,
 "hall": "town hall",
@@ -6724,11 +6899,18 @@
 },
 {
 "level": 8,
-"cost": 24000000,
+"cost": 20000000,
 "res": "gold",
 "req": 18,
 "hall": "town hall",
 "time": 1123200
+},
+{
+"level": 9,
+"cost": 26000000,
+"res": "gold",
+"req": 19,
+"hall": "town hall"
 }
 ],
 "ids": [
@@ -6818,7 +7000,7 @@
 },
 {
 "level": 5,
-"cost": 470000,
+"cost": 405000,
 "res": "dark",
 "req": 18,
 "hall": "town hall",
@@ -6841,7 +7023,7 @@
 "res": "gold",
 "req": 16,
 "hall": "town hall",
-"time": 518400
+"time": 208800
 },
 {
 "level": 2,
@@ -6849,7 +7031,7 @@
 "res": "gold",
 "req": 16,
 "hall": "town hall",
-"time": 604800
+"time": 241200
 },
 {
 "level": 3,
@@ -6861,11 +7043,18 @@
 },
 {
 "level": 4,
-"cost": 27000000,
+"cost": 23000000,
 "res": "gold",
 "req": 18,
 "hall": "town hall",
 "time": 1209600
+},
+{
+"level": 5,
+"cost": 29000000,
+"res": "gold",
+"req": 19,
+"hall": "town hall"
 }
 ],
 "ids": [
@@ -6884,7 +7073,7 @@
 "res": "gold",
 "req": 16,
 "hall": "town hall",
-"time": 518400
+"time": 208800
 },
 {
 "level": 2,
@@ -6892,7 +7081,7 @@
 "res": "gold",
 "req": 16,
 "hall": "town hall",
-"time": 604800
+"time": 241200
 },
 {
 "level": 3,
@@ -6904,11 +7093,18 @@
 },
 {
 "level": 4,
-"cost": 26500000,
+"cost": 22000000,
 "res": "gold",
 "req": 18,
 "hall": "town hall",
 "time": 1166400
+},
+{
+"level": 5,
+"cost": 28000000,
+"res": "gold",
+"req": 19,
+"hall": "town hall"
 }
 ],
 "ids": [
@@ -6962,7 +7158,7 @@
 "res": "gold",
 "req": 17,
 "hall": "town hall",
-"time": 518400
+"time": 208800
 },
 {
 "level": 2,
@@ -6970,15 +7166,22 @@
 "res": "gold",
 "req": 17,
 "hall": "town hall",
-"time": 604800
+"time": 241200
 },
 {
 "level": 3,
-"cost": 28000000,
+"cost": 23500000,
 "res": "gold",
 "req": 18,
 "hall": "town hall",
 "time": 1209600
+},
+{
+"level": 4,
+"cost": 30000000,
+"res": "gold",
+"req": 19,
+"hall": "town hall"
 }
 ],
 "ids": [
@@ -7217,6 +7420,13 @@
 "req": 18,
 "hall": "town hall",
 "time": 950400
+},
+{
+"level": 14,
+"cost": 17000000,
+"res": "gold",
+"req": 19,
+"hall": "town hall"
 }
 ],
 "ids": [
@@ -7661,7 +7871,7 @@
 "res": "elixir",
 "req": 1,
 "hall": "town hall",
-"time": 172800
+"time": 34200
 },
 {
 "level": 2,
@@ -7669,7 +7879,7 @@
 "res": "elixir",
 "req": 1,
 "hall": "town hall",
-"time": 259200
+"time": 52200
 },
 {
 "level": 3,
@@ -7677,7 +7887,7 @@
 "res": "elixir",
 "req": 2,
 "hall": "town hall",
-"time": 345600
+"time": 68400
 },
 {
 "level": 4,
@@ -7808,7 +8018,7 @@
 "res": "gold",
 "req": 1,
 "hall": "town hall",
-"time": 172800
+"time": 34200
 },
 {
 "level": 2,
@@ -7816,7 +8026,7 @@
 "res": "gold",
 "req": 1,
 "hall": "town hall",
-"time": 259200
+"time": 52200
 },
 {
 "level": 3,
@@ -7824,7 +8034,7 @@
 "res": "gold",
 "req": 2,
 "hall": "town hall",
-"time": 345600
+"time": 68400
 },
 {
 "level": 4,
@@ -7955,7 +8165,7 @@
 "res": "elixir",
 "req": 7,
 "hall": "town hall",
-"time": 259200
+"time": 52200
 },
 {
 "level": 2,
@@ -7963,7 +8173,7 @@
 "res": "elixir",
 "req": 7,
 "hall": "town hall",
-"time": 345600
+"time": 68400
 },
 {
 "level": 3,
@@ -7971,7 +8181,7 @@
 "res": "elixir",
 "req": 7,
 "hall": "town hall",
-"time": 432000
+"time": 86400
 },
 {
 "level": 4,
@@ -8199,6 +8409,13 @@
 "req": 18,
 "hall": "town hall",
 "time": 1080000
+},
+{
+"level": 20,
+"cost": 18000000,
+"res": "elixir",
+"req": 19,
+"hall": "town hall"
 }
 ],
 "ids": [
@@ -8362,6 +8579,13 @@
 "req": 18,
 "hall": "town hall",
 "time": 1080000
+},
+{
+"level": 20,
+"cost": 18000000,
+"res": "gold",
+"req": 0,
+"hall": "town hall"
 }
 ],
 "ids": [
@@ -8477,6 +8701,13 @@
 "req": 18,
 "hall": "town hall",
 "time": 1123200
+},
+{
+"level": 14,
+"cost": 24000000,
+"res": "elixir",
+"req": 19,
+"hall": "town hall"
 }
 ],
 "ids": [
@@ -8595,7 +8826,7 @@
 },
 {
 "level": 14,
-"cost": 12000000,
+"cost": 11500000,
 "res": "gold",
 "req": 13,
 "hall": "town hall",
@@ -8627,11 +8858,18 @@
 },
 {
 "level": 18,
-"cost": 25000000,
+"cost": 20000000,
 "res": "gold",
 "req": 17,
 "hall": "town hall",
 "time": 1036800
+},
+{
+"level": 19,
+"cost": 27000000,
+"res": "gold",
+"req": 18,
+"hall": "town hall"
 }
 ],
 "ids": [
@@ -11795,7 +12033,7 @@
 },
 {
 "level": 18,
-"cost": 7000000,
+"cost": 6000000,
 "req": 17,
 "time": 0,
 "res": "any",
@@ -11803,8 +12041,16 @@
 },
 {
 "level": 19,
-"cost": 10000000,
+"cost": 8000000,
 "req": 18,
+"time": 0,
+"res": "any",
+"hall": "town hall"
+},
+{
+"level": 20,
+"cost": 10000000,
+"req": 19,
 "time": 0,
 "res": "any",
 "hall": "town hall"

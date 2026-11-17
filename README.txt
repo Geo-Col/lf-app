@@ -74,8 +74,8 @@ STEP 5 - Start farming
 PHONE VIEW
 ----------
 Click "Anywhere link" under the title to copy it, then open it on your phone.
-It works from anywhere (Wi-Fi or mobile data), is posted to Discord when the
-app starts, and stays the same until the PC restarts. Windows may ask to
+It works from anywhere (Wi-Fi or mobile data) and stays the same until the
+PC restarts. Windows may ask to
 let Python use the network the first time - click "Allow".
 
 

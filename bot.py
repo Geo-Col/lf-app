@@ -75,7 +75,7 @@ except ImportError:
 # ---------------------------------------------------------------------------
 # Paths, constants, config
 # ---------------------------------------------------------------------------
-APP_VERSION = 86  # bumped by `python bot.py --publish`; friends get an Update button when GitHub has a higher one
+APP_VERSION = 87  # bumped by `python bot.py --publish`; friends get an Update button when GitHub has a higher one
 APP_ID = "GeoCol.LootFarmer"  # Windows taskbar identity (window + Start menu / desktop shortcuts)
 UPDATE_REPO = "Geo-Col/lf-app"  # was Geo-Col/LootFarmer (GitHub redirects the old name)
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -184,11 +184,12 @@ DEFAULTS = {
     "loot_gold_threshold": 700000,
     "loot_elixir_threshold": 700000,
     "loot_require_both": False,
-    "auto_tune": False,  # learn the skip + surrender amounts from this PC's own attacks (attack_log.jsonl)
+    "smart_farm": True,  # skip + surrender by loot per hour, live (attack_log.jsonl); the amounts below = fallback
     "loot_settle_delay": 2.5,
     "loot_recheck_delay": 1.5,
     "loot_max_plausible": 20000000,
     "surrender_damage_threshold": 50,
+    "keep_looting_left": 900000,  # gold + elixir still on the base: play on past the surrender point (0 = off)
     "damage_confirm_count": 2,
     "battle_max_wait": 180,
     "damage_stall_seconds": 20,
@@ -224,7 +225,6 @@ DEFAULTS = {
     "watchdog_enabled": True,
     "gfx_profile": 0,  # which GFX_PROFILES entry BlueStacks runs with; moved on automatically after crashes
     "emulator_exe_path": "",
-    "discord_webhook": "https://discord.com/api/webhooks/1541513961076293833/CtGCtGAaIJxf-MD68mBWdj6uZJ0Sf6x_E4Cj5bKIlmOsAoBgg91-1_IIqJ5s8V1olDQ7",  # the Anywhere link is posted here on every start
     "emulator_launch_args": "",
     "coc_package_name": "com.supercell.clashofclans",
     "coc_activity_name": "com.supercell.titan.GameApp",
@@ -257,7 +257,8 @@ SETTINGS = [
     ("Loot", "Which bases are worth attacking.", [
         ("loot_force_attack", "Attack every base (skip loot check)", bool),
         ("loot_require_both", "Require gold AND elixir (off = either)", bool),
-        ("auto_tune", "Auto-tune: learn the skip + surrender amounts from my attacks", bool),
+        ("smart_farm", "Smart farming: skip + surrender for the most loot per hour (the amounts below are only "
+                       "used until it has 3 attacks to go on)", bool),
         ("loot_gold_threshold", "Minimum gold", int),
         ("loot_elixir_threshold", "Minimum elixir", int),
         ("loot_settle_delay", "Wait before first read (s)", float),
@@ -272,6 +273,7 @@ SETTINGS = [
         ("hero_ability_delay", "Use abilities this long after deploying (s)", float),
         ("hold_deploy", "Hold-to-deploy (single drop spot only)", bool),
         ("surrender_damage_threshold", "Surrender at damage %", float),
+        ("keep_looting_left", "Play on while this much loot is left and still coming in", int),
         ("damage_confirm_count", "Damage reads in a row", int),
         ("damage_stall_seconds", "Surrender if damage stalls for (s)", float),
         ("battle_max_wait", "Surrender after (s) regardless", float),
@@ -342,7 +344,7 @@ NEW_UI_REGIONS = {"bank_gold_region": [1446, 22, 1924, 95], "bank_elixir_region"
                   "bank_dark_region": [1610, 170, 1840, 235], "loot_gold_region": [81, 135, 405, 180],
                   "loot_elixir_region": [81, 186, 405, 232]}
 RUNTIME_KEYS = ("rotation_accounts", "ui_v", "scans", "plans", "account_tags", "_last_account_idx", "loot_rate", "line_view", "ui_mode",
-                "sc_of_tag", "shortcuts_v", "sc_accounts")  # saved by the bot, not settings
+                "sc_of_tag", "shortcuts_v", "sc_accounts", "lifetime_loot")  # saved by the bot, not settings
 # Rarely-touched tuning: shown under 'Show advanced settings'
 ADVANCED = {"loot_settle_delay", "loot_recheck_delay", "loot_max_plausible", "hold_deploy", "damage_confirm_count",
             "timer_poll_interval", "hold_ms_per_troop",
@@ -381,7 +383,6 @@ def load_config():
         if not (cfg.get(k) and os.path.exists(cfg[k])) and os.path.exists(path):
             cfg[k] = path
     cfg["bb_bonus_days"] = dict(cfg.get("bb_bonus_days") or {})
-    cfg["discord_webhook"] = cfg.get("discord_webhook") or DEFAULTS["discord_webhook"]  # blank saved = the built-in
     player = r"C:\Program Files\BlueStacks_nxt\HD-Player.exe"
     if not os.path.isfile(cfg.get("emulator_exe_path") or "") and os.path.isfile(player):
         cfg["emulator_exe_path"] = player  # so crash recovery can restart BlueStacks
@@ -809,6 +810,17 @@ def damage_percent(frame, bbox):
     return v if v is not None and v <= 100 else None
 
 
+def button_price(frame, bbox):
+    """The price on a green Confirm button: yellow when a discount applies (the old price is then printed under it,
+    struck out, in white - that one must never be taken for the price), else white."""
+    c = crop(frame, bbox, 0)
+    if c is None:
+        return None
+    hsv = cv2.cvtColor(c, cv2.COLOR_BGR2HSV)
+    yellow = read_digit_blobs((hsv[:, :, 0] >= 18) & (hsv[:, :, 0] <= 35) & (hsv[:, :, 1] > 120) & (hsv[:, :, 2] > 200))
+    return yellow or white_number(frame, bbox)
+
+
 def white_number(frame, bbox):
     """The game's white counter digits (storage bars). Near-white is relative to the brightest pixel, so
     dimmed screens work too. 10/10 on real screenshots."""
@@ -1141,8 +1153,12 @@ def is_wall(name):
 
 
 def count_of(name):
-    m = re.search(r"x\s*(\d+)\s*$", name.strip(), re.I)
-    return int(m.group(1)) if m else 1
+    """'Wall x 19' -> 19 ('x S' -> 5: the game's 5 / 0 / 1 / 8 read as S / O / I / B); no count -> 1."""
+    m = re.search(r"x\s*([\dSOIlB]{1,4})\s*$", name.strip(), re.I)
+    if not m:
+        return 1
+    d = m.group(1).translate(str.maketrans("SsOoIlB", "5500118"))
+    return int(d) if d.isdigit() else 1
 
 
 def time_to_max(sd, base):
@@ -1193,6 +1209,17 @@ def read_clipboard():
         return subprocess.run(["powershell", "-NoProfile", "-Command", "Get-Clipboard -Raw"], capture_output=True,
                               text=True, timeout=15, creationflags=NO_WINDOW).stdout or ""
     except Exception:
+        return ""
+
+
+def parcel_json(out):
+    """The JSON object in a 'service call clipboard' reply (a hex dump of UTF-16 text), '' if none."""
+    raw = b"".join(struct.pack("<I", int(w, 16)) for w in re.findall(r"\b([0-9a-f]{8})\b", out or ""))
+    txt = raw.decode("utf-16-le", "ignore")
+    i = txt.find('{"')
+    try:
+        return json.dumps(json.JSONDecoder().raw_decode(txt[i:])[0]) if i >= 0 else ""
+    except ValueError:
         return ""
 
 
@@ -1280,64 +1307,41 @@ def load_attacks():
     return out
 
 
-def tune_settings(recs, both, cur, force=False):
-    """The skip amount + surrender % that farm the most loot per hour on these recorded attacks:
-    ((threshold, surrender %, loot/s), loot/s of `cur` (gold threshold, elixir threshold, surrender %)) or None.
-    Loot/hour = (what a base offers on average (from every base looked at) x the share of it taken by that damage
-    (each battle's damage + loot-left curve) + the league win bonus at that damage - storage gain minus loot taken,
-    learnt apart for battles ending below / from 50%: a star pays it) / (searching for such a base + the battle up
-    to that damage + the time around every attack). ponytail: one threshold for gold and elixir, no dark elixir."""
-    recs = [r for r in recs if r.get("curve") and r.get("offered") and None not in r["offered"]]
-    bases = [b for r in recs for b in r.get("bases") or [] if len(b) == 2 and None not in b]
-    if len(recs) < 15 or len(bases) < 40:
+def farm_model(recs):
+    """What the last 40 attacks say: {'rate': loot (gold + elixir) a second over the whole attack cycle - searching,
+    the battle, home again; 't_att': seconds an attack takes from the moment it's chosen; 'share', 'bonus': what an
+    attack gets from a base offering L - share * L + bonus (the league win bonus); 'n'}. None with under 3."""
+    recs = [r for r in recs if r.get("gain") and r.get("offered") and None not in r["offered"] and r.get("time")
+            and r.get("home") and 0 < r["home"] - r["time"] < 400][-40:]
+    if len(recs) < 3:
         return None
-    looked = sum(len(r.get("bases") or []) or 1 for r in recs if r.get("search_s") is not None)
-    per_base = sum(r["search_s"] for r in recs if r.get("search_s") is not None) / max(1, looked)
-    median = lambda xs, d: sorted(xs)[len(xs) // 2] if xs else d
-    around = median([r["t0"] - p["home"] for p, r in zip(recs, recs[1:]) if r.get("t0") and 0 < r["t0"] - p["home"] < 900],
-                    30) + median([r["home"] - r["time"] - r["curve"][-1][0] for r in recs
-                                  if 0 < r["home"] - r["time"] - r["curve"][-1][0] < 300], 15)
+    med = lambda xs, d: sorted(xs)[len(xs) // 2] if xs else d
+    around = med([r["t0"] - q["home"] for q, r in zip(recs, recs[1:]) if r.get("t0") and 0 < r["t0"] - q["home"] < 120],
+                 20)  # home again -> the next search started
+    t_att = med([r["home"] - r["time"] for r in recs], 60) + around
+    gains = [r["gain"][0] + r["gain"][1] for r in recs]
+    offers = [sum(r["offered"]) for r in recs]
+    cycle = sum((r.get("search_s") or 0) + r["home"] - r["time"] + around for r in recs)
+    mx, my = sum(offers) / len(offers), sum(gains) / len(gains)
+    var = sum((x - mx) ** 2 for x in offers)
+    share = sum((x - mx) * (y - my) for x, y in zip(offers, gains)) / var if var else (my / mx if mx else 0.7)
+    share = min(1.5, max(0.2, share))
+    return {"rate": sum(gains) / cycle, "t_att": t_att, "share": share, "bonus": max(0.0, my - share * mx),
+            "n": len(recs)}
 
-    def extra(r):  # storage gain beyond the loot the battle took: the league bonus (+ the counter's lag)
-        pts = [p for p in r["curve"] if p[2] is not None and p[3] is not None]
-        if not r.get("gain") or not pts:
-            return None
-        return max(0, r["gain"][0] + r["gain"][1] - max(0, sum(r["offered"]) - pts[-1][2] - pts[-1][3]))
 
-    bonus = {}
-    for star in (False, True):
-        xs = [x for x in (extra(r) for r in recs if (r["curve"][-1][1] >= 50) == star) if x is not None]
-        bonus[star] = sum(xs) / len(xs) if xs else 0
+def smart_text(m):
+    if not m:
+        return "ON · learning: it decides by itself after 3 attacks (your own settings until then)"
+    per_min = lambda v: f"{v * 60 / 1e6:.1f}M"
+    return (f"ON · attacks bases worth {smart_min(m) / 1e6:.2f}M+ · leaves when looting < {per_min(m['rate'])}/min · "
+            f"~{m['rate'] * 3600 / 1e6:.0f}M/h ({m['n']} attacks)")
 
-    def at(r, d):  # (share of the offered loot taken, seconds) had this battle been surrendered at d%
-        off = sum(r["offered"])
-        pts = [p for p in r["curve"] if p[2] is not None and p[3] is not None]
-        if not off or not pts:
-            return None
-        hit = next((p for p in pts if p[1] >= d), None)
-        if hit is None:
-            if r.get("how") == "surrender":
-                return None  # we stopped it before d ourselves: what comes after isn't known
-            hit = pts[-1]  # the troops were done before d: this is all it would have given
-        return min(1.0, max(0.0, (off - hit[2] - hit[3]) / off)), hit[0]
 
-    def rate(tg, te, d):
-        ok = [b for b in bases if (b[0] >= tg and b[1] >= te if both else b[0] >= tg or b[1] >= te)]
-        xs = [x for x in (at(r, d) for r in recs) if x]
-        if len(ok) < 8 or len(xs) < 8:
-            return None
-        share = sum(x[0] for x in xs) / len(xs)
-        secs = sum(x[1] for x in xs) / len(xs)
-        offered = sum(b[0] + b[1] for b in ok) / len(ok)
-        return (offered * share + bonus[d >= 50]) / (around + per_base * len(bases) / len(ok) + secs)
-
-    best = None
-    for t in [0] if force else range(0, 3_000_001, 50_000):
-        for d in range(20, 101, 5):
-            r = rate(t, t, d)
-            if r and (not best or r > best[2]):
-                best = (t, d, r)
-    return (best, rate(0 if force else cur[0], 0 if force else cur[1], cur[2])) if best else None
+def smart_min(m):
+    """The least gold + elixir a base must offer to beat the farming rate: what attacking it would bring
+    (share * L + bonus) against what the same time brings on average (rate * the attack's time)."""
+    return max(0.0, (m["rate"] * m["t_att"] - m["bonus"]) / m["share"])
 
 
 def available_slots(frame, kind):
@@ -1761,19 +1765,13 @@ class Bot:
                     row[i] += g
                 row[3] += 1
                 self.emit("loot", {a: list(r) for a, r in self.loot.items()})
+                self.add_lifetime(gold=gain[0], elixir=gain[1], dark=gain[2], attacks=1)
                 self.log(f"{name}: +{gain[0]:,} gold, +{gain[1]:,} elixir, +{gain[2]:,} dark")
         self._cur = (name, now)
         return storage
 
-    def tune_count(self, what="all"):
-        """Attacks in attack_log.jsonl (what='explore': the ones that ran past the surrender %)."""
-        if "_tunes" not in self.__dict__:
-            recs = load_attacks()
-            self._tunes = {"all": len(recs), "explore": sum(1 for r in recs if r.get("explore"))}
-        return self._tunes[what]
-
     def record_attack(self, name, gain):
-        """One line in attack_log.jsonl per home attack; every 10th, auto-tune has a look (when it's on)."""
+        """One line in attack_log.jsonl per home attack - what Smart farming learns from."""
         bt, self._battle = getattr(self, "_battle", None), None
         if not bt or not bt["curve"] or None in bt["offered"]:
             return
@@ -1783,36 +1781,26 @@ class Bot:
                 f.write(json.dumps(rec) + "\n")
         except OSError as e:
             return log_file.warning(f"attack log: {e}")
-        self.tune_count()
-        self._tunes["all"] += 1
-        self._tunes["explore"] += bool(bt["explore"])
-        if self.cfg["auto_tune"] and self._tunes["all"] % 10 == 0:
-            self.auto_tune(name)
+        self._model = None  # the next look includes this attack
+        m = self.model()
+        if m and self.cfg["smart_farm"]:
+            self.emit("smart", smart_text(m))
 
-    def auto_tune(self, name):
-        """Re-tune the skip amount + surrender % from the attacks so far (this account's, when it has enough of its
-        own - another Town Hall sees other bases). Small steps, and only for a real (3%+) gain."""
-        c = self.cfg
-        recs = load_attacks()[-400:]
-        mine = [r for r in recs if r.get("account") == name]
-        recs = mine if len(mine) >= 25 else recs
-        cur = (c["loot_gold_threshold"], c["loot_elixir_threshold"], c["surrender_damage_threshold"])
-        res = tune_settings(recs, c["loot_require_both"], cur, c["loot_force_attack"])
-        if not res:
-            return self.log(f"Auto-tune: still learning ({len(recs)} attacks so far, "
-                            f"{sum(1 for r in recs if r.get('explore'))} run past the surrender %).")
-        (t, d, rate), now_rate = res
-        if now_rate and rate < now_rate * 1.03:
-            return self.log(f"Auto-tune: skip below {cur[0]:,} / surrender at {cur[2]:.0f}% is already about the "
-                            f"best for these {len(recs)} attacks (~{now_rate * 3600 / 1e6:.1f}M loot / hour).", "ok")
-        step = lambda old, new, most: old + max(-most, min(most, new - old))  # small steps: the data can be noisy
-        nt, nd = int(step(max(cur[0], cur[1]), t, 300_000)), float(step(cur[2], d, 15))
-        c.update(loot_gold_threshold=nt, loot_elixir_threshold=nt, surrender_damage_threshold=nd)
-        save_config(c)
-        self.emit("settings", ["loot_gold_threshold", "loot_elixir_threshold", "surrender_damage_threshold"])
-        self.log(f"Auto-tune ({len(recs)} attacks): skip below {nt:,} (was {max(cur[0], cur[1]):,}), surrender at "
-                 f"{nd:.0f}% (was {cur[2]:.0f}%) - best found: {t:,} / {d:.0f}%, ~{rate * 3600 / 1e6:.1f}M loot / hour"
-                 + (f" vs ~{now_rate * 3600 / 1e6:.1f}M now." if now_rate else "."), "ok")
+    def model(self):
+        """farm_model() of this account's attacks (all accounts' while it has under 5 of its own), cached."""
+        if getattr(self, "_model", None) is None:
+            recs = load_attacks()[-400:]
+            mine = [r for r in recs if r.get("account") == (self._last_name or "?")]
+            self._model = farm_model(mine if len(mine) >= 5 else recs) or False
+        return self._model or None
+
+    def add_lifetime(self, **gain):
+        """Loot farmed, ever (kept in config.json): the dashboard's Lifetime loot card."""
+        lt = self.cfg.setdefault("lifetime_loot", {"since": time.strftime("%d %b %Y")})
+        for k, v in gain.items():
+            lt[k] = lt.get(k, 0) + max(0, int(v or 0))
+        save_config(self.cfg)
+        self.emit("lifetime", dict(lt))
 
     def note_full(self, name, gain, now):
         """After an attack: a storage that barely rose (under 5% of the loot the base had) is full. Only real attacks
@@ -1997,7 +1985,8 @@ class Bot:
                 self.sleep(120)
             return
         if self.mode == "walls":  # Walls only: farm, and every time the next wall level is affordable, buy it
-            if self.maybe_rescan("builder", hours=1):  # keeps the dashboard's wall count current
+            price = self.wall_price()
+            if price is None and self.maybe_rescan("builder", hours=1):  # no wall data for this account yet
                 return
             price = self.wall_price()
             if price == 0:
@@ -2149,10 +2138,18 @@ class Bot:
             self.log(f"Loot unreadable (gold={gold}, elixir={elixir}) - next base.", "warn")
         else:
             self._unreadable = 0
-            g_ok, e_ok = gold >= c["loot_gold_threshold"], elixir >= c["loot_elixir_threshold"]
-            if (g_ok and e_ok) if c["loot_require_both"] else (g_ok or e_ok):
-                return self.attack(gold, elixir)
-            self.log(f"Skip: gold {gold:,} / elixir {elixir:,}")
+            m = self.model() if c["smart_farm"] else None
+            if m:  # Smart farming: worth it if attacking beats the average loot / second (searching included)
+                need = smart_min(m)
+                if gold + elixir >= need:
+                    return self.attack(gold, elixir)
+                self.log(f"Skip: gold {gold:,} / elixir {elixir:,} (smart: worth attacking from "
+                         f"{need / 1e6:.2f}M gold + elixir)")
+            else:
+                g_ok, e_ok = gold >= c["loot_gold_threshold"], elixir >= c["loot_elixir_threshold"]
+                if (g_ok and e_ok) if c["loot_require_both"] else (g_ok or e_ok):
+                    return self.attack(gold, elixir)
+                self.log(f"Skip: gold {gold:,} / elixir {elixir:,}")
         hit = self.find(self.shot(), "next_button") or self.hits.get("next_button")
         if hit:
             self.bump("skipped")
@@ -2273,11 +2270,9 @@ class Bot:
         self._offered = (gold, elixir)  # what the base had: a storage that then barely rises is full
         self._dmg = None  # the damage done (finish_battle): 0% = the troops never got in
         s = getattr(self, "_search", None) or {}
-        # auto-tune needs to see what happens past the surrender %: some battles run until the troops are done
-        explore = bool(self.cfg["auto_tune"]) and random.random() < (0.3 if self.tune_count("explore") < 15 else 0.12)
         self._battle = {"t0": s.get("t0"), "time": time.time(), "offered": [gold, elixir], "bases": s.get("bases", []),
                         "search_s": round(time.time() - s["t0"], 1) if s.get("t0") else None, "curve": [],
-                        "explore": explore, "how": None, "surrender": self.cfg["surrender_damage_threshold"]}
+                        "how": None, "surrender": self.cfg["surrender_damage_threshold"]}
         self._search = None
         loot = f" - gold {gold:,} / elixir {elixir:,}" if gold is not None and elixir is not None else ""
         self.log(f"Attacking{loot}", "ok")
@@ -2331,8 +2326,9 @@ class Bot:
 
     def finish_battle(self):
         c = self.cfg
-        start, best, streak = time.time(), 0, 0
+        start, best, streak, held = time.time(), 0, 0, False
         last_rise = last_read = start  # troops dead/stuck = damage stops rising while we can still read it
+        m = self.model() if c["smart_farm"] else None  # Smart farming: leave once looting is slower than average
         abilities = list(getattr(self, "_ability_cards", [])) if c["hero_abilities"] else []
         while time.time() - start < c["battle_max_wait"]:
             if abilities and time.time() - start >= c["hero_ability_delay"]:
@@ -2373,7 +2369,31 @@ class Bot:
                     bt["curve"].append([round(time.time() - bt["time"], 1), best,
                                         *(white_number(frame, regs[r]) if regs.get(r) else None
                                           for r in ("loot_gold_region", "loot_elixir_region"))])
-                if sure and not (bt and bt["explore"]):
+                # lots of loot still on the base and still coming in (some taken in the last 10 s): play on
+                pts = [q for q in bt["curve"] if q[2] is not None and q[3] is not None] if bt is not None else []
+                left = pts[-1][2] + pts[-1][3] if pts else 0
+                ago = next((q for q in reversed(pts) if pts[-1][0] - q[0] >= 10), None)
+                hold = 0 < c["keep_looting_left"] <= left and (ago is None or ago[2] + ago[3] > left)
+                if m and bt is not None:  # smart: the loot of the last 8 s against the average farming rate
+                    then = next((q for q in reversed(pts) if pts[-1][0] - q[0] >= 8), None)
+                    # (not before the first star, when the win bonus is worth more than ~8 s of farming)
+                    sure = False  # (smart: the surrender % isn't used)
+                    if then and pts[-1][0] >= 15 and (best >= 50 or m["bonus"] < m["rate"] * 8):
+                        now_rate = (then[2] + then[3] - pts[-1][2] - pts[-1][3]) / (pts[-1][0] - then[0])
+                        sure = now_rate < m["rate"]
+                if sure and hold:
+                    sure = False
+                    if not held:
+                        held = True
+                        self.log(f"{dmg}% damage - {left / 1e6:.2f}M loot still on the base and still coming in: "
+                                 "playing on.")
+                if sure and m and bt is not None:
+                    self.log(f"{dmg}% damage - looting {now_rate * 60 / 1e6:.2f}M a minute now, below the "
+                             f"{m['rate'] * 60 / 1e6:.2f}M a minute average: surrendering (smart).", "ok")
+                    self._surrender_at = self.find(frame, "surrender_button")
+                    bt["how"] = "smart"
+                    break
+                if sure:
                     self.log(f"{dmg}% damage reached - surrendering" + (f" (rising {rate:.0f}% a second: it'd be "
                              f"past {thr:.0f}% by the time it goes through)" if dmg < thr else "") + ".", "ok")
                     self._surrender_at = self.find(frame, "surrender_button")  # tapped at once, no new look
@@ -2389,9 +2409,8 @@ class Bot:
                 break
             # close to the surrender % (or one read already past it): look again straight away - every 2 s there
             # let the battle run on several % past the target before the second read confirmed it
-            near = streak or best >= c["surrender_damage_threshold"] - 15
-            self.sleep(0 if near and not (getattr(self, "_battle", None) or {}).get("explore") else
-                       c["timer_poll_interval"])
+            near = m or streak or best >= c["surrender_damage_threshold"] - 15
+            self.sleep(0 if near else c["timer_poll_interval"])
         else:
             self.log(f"{c['battle_max_wait']:.0f}s battle limit - surrendering.")
         quick, self._surrender_at = getattr(self, "_surrender_at", None), None
@@ -2550,7 +2569,7 @@ class Bot:
                 continue
             did = True
             if self.buy_wall(cur, val):
-                self.walls_progress(getattr(self, "_wall_paid", 0))
+                break  # (both storages may have paid: the next look at the village reads them again)
             elif getattr(self, "_no_wall_rows", False):  # no 'Wall' row on the list: they're all max here
                 self._bank_backoff.update(gold=time.time() + 6 * 3600, elixir=time.time() + 6 * 3600)
                 self.log("Walls: every wall on this account is max - not looking again for 6 h.", "ok")
@@ -2590,18 +2609,18 @@ class Bot:
         red = (r > 170) & (r - g > 70) & (r - b > 50)
         return read_digit_blobs(white | red)
 
-    def upgrade_pair(self, frame):
+    def upgrade_pair(self, frame, name="wall_upgrade_hammers"):
         """The Upgrade More bar's two double-hammer Upgrade buttons as (gold, elixir) - gold is always the left one.
         Matched on the hammers only, so the price (1,500,000 / 5,000,000 ...) doesn't matter. None if not showing."""
-        hits = self.wall_hammers(frame)
+        hits = self.wall_hammers(frame, name)
         if len(hits) != 2 or abs(hits[0][0] - hits[1][0]) < 80 * frame.shape[1] / 1920:
             return None
         return tuple(hits)
 
-    def wall_hammers(self, frame):
+    def wall_hammers(self, frame, name="wall_upgrade_hammers"):
         """The Upgrade More bar's double-hammer Upgrade buttons, left to right: home has gold + elixir, the Builder
         Base just Builder Gold (until its walls take Builder Elixir too)."""
-        t = self.v.template("wall_upgrade_hammers")
+        t = self.v.template(name)
         if t is None:
             return []
         small = cv2.resize(frame, None, fx=SCALE, fy=SCALE, interpolation=cv2.INTER_AREA)
@@ -2717,6 +2736,225 @@ class Bot:
                 return hit
             self.sleep(0.5)
 
+    def wall_rows(self, icon):
+        """Open the builder list and read its 'Wall xN' rows: [(price, count, (x, y) now)], the list left on the page
+        that shows them. This account's wall rows started on page N last time: dragged straight there (no reading on
+        the way), and only rows priced like a wall get their name read (the slow part)."""
+        wl = (wiki_data().get("home:wall") or {}).get("levels") or []
+        costs = [lv["cost"] * f for lv in wl for f in DISCOUNTS]
+        keep = (lambda p: any(abs(p - c) <= max(c * 0.012, 600) for c in costs)) if costs else None
+        acc = self._last_name or "?"
+        skip = self.__dict__.setdefault("_wall_page", {}).get(acc, 0)
+        if panel_box(self.shot()):
+            self.tap(icon, 1.0)  # close + reopen: from the top
+        self.tap(icon, 1.3)
+        f = self.list_settled()
+        for _ in range(max(0, skip - 1)):  # straight to just above where the walls were (rows move a little)
+            box = panel_box(f)
+            if not box:
+                break
+            self.scroll_panel(box)
+            f = self.shot()
+        page, prev, seen = max(0, skip - 1), None, {}
+        for _ in range(16):
+            f = self.list_settled()
+            box = panel_box(f)
+            if not box:
+                self._no_list = bool(self.v.find(f, "all_upgrades_complete", 0.75))
+                return []
+            rows = list_rows(f, keep)
+            walls = [(r[1], count_of(r[0]), r[3]) for r in rows if is_wall(r[0]) and box[2] + 40 < r[3][1] < box[3] - 40]
+            if walls and acc not in self._wall_page or (walls and not seen):
+                self._wall_page[acc] = page
+            for pr, n, _ in seen.values():  # rows from earlier pages: their spot is gone (scrolled off)
+                seen[pr] = (pr, n, None)
+            for w in walls:
+                seen[w[0]] = w
+            sig = [r[:2] for r in rows]
+            # every wall row seen: some on this page and the rows under the last of them aren't walls (or the end)
+            below = [r for r in rows if walls and r[3][1] > max(w[2][1] for w in walls)]
+            if walls and (below and not is_wall(below[0][0]) or sig == prev):
+                return [(pr, n, xy) for pr, n, xy in walls] + [v for k, v in seen.items() if k not in {w[0] for w in walls}]
+            if sig == prev:  # the end of the list
+                break
+            prev = sig
+            self.scroll_panel(box)
+            page += 1
+        return list(seen.values())
+
+    def buy_home_walls(self, cur, balance, region):
+        """Home walls, in as few trips into the builder list as possible: the 'Wall xN' row whose walls spend the
+        most of `balance` in one go (count x price - a lone cheap wall would waste the trip), all of them bought
+        together (Upgrade More, Add Wall up to what's affordable), then - with the bar still open - the same walls'
+        next level too if the storage still pays for it. True if anything was bought."""
+        icon = top_bar(self.shot(), "builder")[0]
+        self._no_list = False
+        rows = self.wall_rows(icon)
+        self._no_wall_rows = not rows and not self._no_list or self._no_list  # (a maxed village has no list)
+        if not rows:
+            if panel_box(self.shot()):
+                self.tap(icon, 1.0)
+            return False
+        if balance is None:
+            balance = max(pr for pr, _, _ in rows)
+        best = max(rows, key=lambda r: (min(r[1], balance // r[0]) * r[0], -r[0]))  # most spent, then cheapest
+        price, count, xy = best
+        if price > balance:
+            self._wall_too_dear = min(pr for pr, _, _ in rows)
+            self.tap(icon, 1.0)
+            return False
+        self._wall_too_dear = None
+        hit = None  # the row where it is NOW (the list may have glided; a row from an earlier page: scroll back)
+        for _ in range(6):
+            f = self.list_settled()
+            box = panel_box(f)
+            if not box:
+                break
+            hit = next((r[3] for r in list_rows(f, lambda p: p == price) if is_wall(r[0]) and r[1] == price
+                        and box[2] + 40 < r[3][1] < box[3] - 40), None)
+            if hit:
+                break
+            self.scroll_panel(box, up=True)
+        if not hit:
+            self.log("Wall upgrade: lost the wall row in the builder list.", "warn")
+            if panel_box(self.shot()):
+                self.tap(icon, 1.0)
+            return False
+        self.tap(hit, 1.2)
+        if panel_box(self.shot()):
+            self.tap(icon, 1.2)
+        txt = self.selected_label(self.shot(), raw=True) or self.selected_label(self.shot(), raw=True)
+        # 'Wall (Level 15)' somewhere in the read (the level part / lines above it may come out garbled), or the
+        # bar's Upgrade More / Remove Wall (only walls have it): never buy anything but walls
+        name = " ".join(txt.split())
+        f = self.shot()
+        if not (re.search(r"(?i)\bwall\b(?!\s*wreck)", name) or self.find(f, "upgrade_more_button")
+                or self.find(f, "upgrade_more_disabled") or self.upgrade_pair(f)):
+            self.wall_fail(f"the tap selected '{name or 'something unreadable'}', not a wall - left it", self.shot())
+            return False
+        bought = False
+        n_sel = None  # walls in the selection (known after the first purchase)
+        for go in range(3):  # this level, then (bar still open) the same walls' next levels
+            n_want = min(count, balance // price) if go == 0 else None
+            r = self.wall_bar_buy(cur, balance, price if go == 0 else None, n_want, region, n_sel)
+            if not r:
+                break
+            bought, (paid, after, n_sel) = True, r
+            balance = after if after is not None else balance - paid
+            other = "elixir" if cur == "gold" else "gold"  # the other storage can pay the next level too
+            oreg = self.cfg["ocr_regions"].get(f"bank_{other}_region")
+            obal = white_number(self.shot(), oreg) if oreg else None
+            if obal and obal > balance:
+                cur, balance, region = other, obal, oreg
+        return bought
+
+    def wall_bar_buy(self, cur, balance, unit, n_want, region, n_sel=None):
+        """A wall is selected: buy its upgrade in `cur` - n_want walls of its level (Upgrade More + Add Wall /
+        Remove Wall until it's what `balance` pays), or the selection as it stands (unit None: the bar left open
+        after a purchase). (price paid, storage after) or None. Never gems: only a dialog that says Walls + `cur`."""
+        k = self.shot().shape[1] / 1920
+        # several walls' bar (Remove Wall, Add Wall, gold, elixir, rings): double-hammer buttons; one wall's bar
+        # (Info, Select Row, Upgrade More, gold, elixir, rings): single hammers
+        pair, single, end = None, False, time.time() + 4
+        while not pair and time.time() < end:
+            f = self.shot()
+            pair = self.upgrade_pair(f)
+            if not pair:
+                pair = self.upgrade_pair(f, "wall_upgrade_hammer")
+                single = bool(pair)
+            if not pair:
+                self.sleep(0.3)
+        if not pair:
+            return None
+        if single and n_want and n_want >= 2:  # Upgrade More: the bar for several walls of this level
+            self.tap((pair[0][0] - int(214 * k), pair[0][1] + int(12 * k)), 1.2)
+            p2, end = None, time.time() + 3
+            while time.time() < end:
+                p2 = self.upgrade_pair(self.shot())
+                if p2:
+                    break
+                self.sleep(0.3)
+            if p2:  # (still one wall's bar: 'No more walls at that level' - just this one, then)
+                pair, single = p2, False
+        btn = pair[0] if cur == "gold" else pair[1]
+        cost = self.bar_price(self.shot(), btn)
+        if not cost:
+            return None  # (maxed: no price on the button)
+        if not unit and n_sel:  # the bar left open: its walls' next level - one wall's price from the total
+            unit = cost / n_sel
+        if not single:  # Remove Wall, Add Wall, gold, elixir, rings: walls added / dropped to fit the balance
+            add = (pair[0][0] - int(212 * k), pair[0][1] + int(12 * k))
+            remove = (pair[0][0] - int(422 * k), pair[0][1] + int(12 * k))
+            per = unit or cost
+            target = min(n_want or 999, balance // per) * per if per else cost
+            same = 0
+            while cost + per <= min(balance, target) and same < 2:  # quick bursts, then the total read again
+                for _ in range(min(int((min(balance, target) - cost) // per), 20)):
+                    self.adb.tap(*add)
+                    time.sleep(0.15)
+                self.sleep(0.6)
+                new = self.bar_price(self.shot(), btn)
+                same = same + 1 if new == cost else 0  # no more walls of this level to add
+                cost = new or cost
+            if per > balance:  # not even one of these walls: nothing to remove down to
+                return None
+            for _ in range(3):  # exactly the walls too many in one burst, read again; stop if nothing changed
+                if cost <= balance:
+                    break
+                for _ in range(min(int(-(-(cost - balance) // per)), 60)):
+                    self.adb.tap(*remove)
+                    time.sleep(0.15)
+                self.sleep(0.6)
+                new = self.bar_price(self.shot(), btn)
+                if not new or new == cost:
+                    break
+                cost = new
+        if cost > balance:
+            return None
+        self.tap(btn, 1.0)
+        if single:  # one wall: the normal upgrade window - its green Confirm must show the same price
+            ok, shown, end = None, None, time.time() + 6
+            while not ok and time.time() < end:
+                ok, shown = self.resource_confirm("builder")
+                if not ok:
+                    self.sleep(0.3)
+            if not ok or shown != cost:
+                self.wall_fail(f"upgrade window didn't check out (price {shown} vs {cost})", self.shot())
+                return None
+        else:  # 'Upgrade Walls' dialog: it must say Walls + this currency + a price, never gems
+            ok = self.wait_for("wall_okay_button", 3, poll=0.3)
+            frame = self.shot()
+            if self.v.find(frame, "goblin_gem_prompt", 0.85):
+                self.adb.back()
+                self._bank_backoff["builder"] = time.time() + 600
+                self.wall_fail("every builder is busy (the goblin builder asked for gems - declined)", frame)
+                return None
+            h, w = frame.shape[:2]
+            try:
+                text = pytesseract.image_to_string(cv2.cvtColor(frame[h * 2 // 5:h * 11 // 20, w // 4:w * 3 // 4],
+                                                                cv2.COLOR_BGR2GRAY), timeout=8).lower()
+            except Exception:
+                text = ""
+            if not ok or "wall" not in text or cur not in text or "gem" in text:
+                self.wall_fail(f"upgrade dialog didn't check out ({text.strip()[:80]!r})", frame)
+                return None
+        self.tap(ok, self.cfg["bank_post_spend_delay"])
+        after = white_number(self.shot(), region) if region else None
+        if after is not None and after > balance - cost * 0.9:
+            self.sleep(1.2)  # the counter animates down
+            after = white_number(self.shot(), region)
+        if after is not None and after > balance - cost * 0.9:
+            self.wall_fail(f"{cur} didn't drop ({balance:,} -> {after:,}), so it didn't go through", self.shot())
+            return None
+        per = unit or cost
+        n = max(1, round(cost / per))
+        self.bump("walls", n)
+        self._wall_paid, self._wall_n, self._wall_unit_paid = cost, n, per
+        self.walls_progress(cost)
+        self.log(f"Bought {n} wall upgrade{'s' if n > 1 else ''} for {cost:,} {cur}"
+                 + (f" ({balance:,} -> {after:,})." if after is not None else "."), "ok")
+        return cost, after, n
+
     def buy_wall(self, cur, balance=None, kind="builder"):
         """Builder list -> 'Wall' row (selects a wall) -> close list -> Upgrade More -> Upgrade in `cur`
         -> Okay, but only if the dialog really says it upgrades Walls for `cur` (never gems). kind 'bb_builder':
@@ -2726,6 +2964,8 @@ class Bot:
         frame = self.shot()
         if balance is None and region:
             balance = white_number(frame, region)
+        if not bb:
+            return self.buy_home_walls(cur, balance, region)
         for attempt in range(3):  # a slid list can land the tap on the wrong building: just try again
             # always a fresh pick from the list: a bar left from the last purchase holds walls a level higher now
             self._wall_budget = balance
@@ -2807,8 +3047,11 @@ class Bot:
             if "wall" not in text or cur not in text or "gem" in text or price is None:
                 return self.wall_fail(f"upgrade dialog didn't check out ({text.strip()[:80]!r})", frame)
         else:  # single wall: the normal upgrade window - the green resource Confirm must show the same price
-            ok = self.wait_for("confirm_wall_upgrade_button", 4)
-            shown = white_number(self.shot(), (ok[0] - 160, ok[1] + 12, ok[0] + 130, ok[1] + 75)) if ok else None
+            ok, shown, end = None, None, time.time() + 6
+            while not ok and time.time() < end:  # (the window slides in)
+                ok, shown = self.resource_confirm("builder")
+                if not ok:
+                    self.sleep(0.4)
             if not ok or not want or shown != want:
                 return self.wall_fail(f"upgrade window didn't check out (price {shown} vs {want})", self.shot())
             price = want
@@ -3218,6 +3461,7 @@ class Bot:
         row = self.loot.setdefault(name, [0, 0, 0, 0])
         row[0], row[1], row[3] = row[0] + gain[0], row[1] + gain[1], row[3] + n - pre[2]
         self.emit("loot", {a: list(r) for a, r in self.loot.items()})
+        self.add_lifetime(bgold=gain[0], belixir=gain[1], bb_attacks=n - pre[2])
         if any(gain):
             self.log(f"{name}: +{gain[0]:,} Builder Gold, +{gain[1]:,} Builder Elixir")
 
@@ -3336,10 +3580,11 @@ class Bot:
                 return
             self.sleep(0.9)
 
-    def scroll_panel(self, box):
+    def scroll_panel(self, box, up=False):
         x0, x1, y0, y1 = box
         cx = (x0 + x1) // 2
-        self.adb.swipe(cx, y1 - 90, cx, max(y0 + 90, y1 - 90 - 540), max(900, self.cfg["bank_scroll_duration_ms"]))
+        a, b = y1 - 90, max(y0 + 90, y1 - 90 - 540)
+        self.adb.swipe(cx, *((b, cx, a) if up else (a, cx, b)), max(900, self.cfg["bank_scroll_duration_ms"]))
         self.sleep(self.cfg["bank_scroll_delay"])
 
     def upgrade_from_list(self, kind):
@@ -3566,12 +3811,18 @@ class Bot:
 
     def record_scan(self, base, seen):
         """What this account can still upgrade, with levels worked out from the prices (discounts included)."""
-        f = infer_discount([(n, p) for n, p, _ in seen], base)
-        items, dup = [], {}
+        f = infer_discount([(n, p) for n, p, _ in seen if not is_wall(n)], base)
+        items, dup, walls = [], {}, []
         for nm, p, ok in seen:
+            if is_wall(nm) and base == "home":  # 'Wall x50': its price says its level - Walls mode needs no export
+                lv = level_for_price("home:wall", p, f)
+                if lv is not None and not any(w["level"] == lv for w in walls):
+                    walls.append({"key": "home:wall", "name": "Wall", "price": p, "ok": ok, "level": lv,
+                                  "count": count_of(nm), "upgrading": False})
+                continue
             k = wiki_key(nm, base)
             if is_wall(nm) or "supercharge" in nm.lower() or (k is None and norm_name(nm) not in NO_WIKI):
-                continue  # walls, Supercharges and event items (Cake-A-Pult...) aren't planned
+                continue  # Supercharges and event items (Cake-A-Pult...) aren't planned
             r = {"name": nm, "price": p, "ok": ok, "key": k, "count": count_of(nm),
                  "level": level_for_price(k, p, f) if k else None}
             same = dup.get((k or norm_name(nm), p))  # the same row read twice across pages ('Storaqe' / 'SGoraqe')
@@ -3595,6 +3846,13 @@ class Bot:
             return {"items": items, "discount": f, "hall": hall}
         scans = self.cfg.setdefault("scans", {}).setdefault(acc, {})
         old = scans.get(base) or {}
+        if old.get("source") == "export":  # the game's exact export is kept (the list can't see maxed things): just
+            if walls:                       # its walls brought up to date from the list
+                old["items"] = [r for r in old["items"] if r.get("key") != "home:wall"] + walls
+                save_config(self.cfg)
+                self.emit("scan", acc)
+            return old
+        items += walls
         has_row = any(r["key"] in ("home:town hall", "builder:builder hall") for r in items)
         if not has_row:  # estimated: a rushed base's pending upgrades need less than its real hall - and a hall
             hall = max([h for h in (hall, old.get("hall")) if h] or [None])  # never goes down; manual stays
@@ -3656,8 +3914,9 @@ class Bot:
         """'Cannon (Level 21)' shown under a selected building -> 21, else None."""
         return self.selected_label(frame)[1]
 
-    def selected_label(self, frame):
-        """'Cannon (Level 21)' shown under a selected building -> ('Cannon', 21); (None, None) if unreadable."""
+    def selected_label(self, frame, raw=False):
+        """'Cannon (Level 21)' shown under a selected building -> ('Cannon', 21); (None, None) if unreadable.
+        raw: the OCR text as read."""
         k = frame.shape[1] / 1920
         c = frame[int(640 * k):int(790 * k), int(360 * k):int(1560 * k)]
         hsv = cv2.cvtColor(c, cv2.COLOR_BGR2HSV)
@@ -3666,7 +3925,9 @@ class Bot:
             t = pytesseract.image_to_string(cv2.copyMakeBorder(255 - m, 20, 20, 20, 20, cv2.BORDER_CONSTANT,
                                                                value=255), config="--psm 6", timeout=6)
         except Exception:
-            return None, None
+            return "" if raw else (None, None)
+        if raw:
+            return t
         hit = re.search(r"(?i)([A-Za-z0-9.'& -]*?)\s*\(?\s*l[e3]v[e3]l\s*([0-9]{1,3})", t)
         return (hit.group(1).strip() or None, int(hit.group(2))) if hit else (None, None)
 
@@ -3712,16 +3973,18 @@ class Bot:
         save_config(self.cfg)
         self.emit("scan", acc)
 
+    def read_clip(self):
+        """The emulator's own clipboard straight over ADB - no Windows clipboard, so it works while the PC is
+        locked; Windows' copy of it as the fallback."""
+        try:  # Android 9 IClipboard: 3 = getPrimaryClip(pkg, user)
+            got = parcel_json(self.adb.shell("service call clipboard 3 s16 com.android.shell i32 0", timeout=30))
+        except Exception:
+            got = ""
+        return got or (read_clipboard() if clipboard_usable() else "")
+
     def export_village(self):
         """Settings > More Settings > Data Export 'Copy': the game's own JSON with every level, both villages.
         Read back from the Windows clipboard. None if any step didn't work (then the list is read instead)."""
-        if not clipboard_usable():
-            if not getattr(self, "_clip_warned", False):
-                self._clip_warned = True
-                self.log("Upgrade planner: Windows' clipboard isn't available (is the PC locked?) - reading the "
-                         "builder lists instead of the game's data export until it is.", "warn")
-            return None
-        self._clip_warned = False
         self.back_to_village()
         k = self.shot().shape[1] / 1920
         self.open_settings(0.6)
@@ -3755,14 +4018,14 @@ class Bot:
                 y = settings_drag_start(f) or int(880 * k)
                 self.adb.swipe(int(500 * k), y, int(500 * k), max(int(160 * k), y - int(650 * k)), 700)
                 self.sleep(0.8)
-            before = read_clipboard() if hit else ""  # only a NEW export counts - never another account's old one
+            before = self.read_clip() if hit else ""  # only a NEW export counts - never another account's old one
             for attempt in range(2) if hit else ():  # a 2nd Copy if the clipboard didn't get it (slow to sync)
                 self.sleep(0.6)  # the page glides on after a drag: tap where the row has settled
                 hit = self.v.find(self.shot(), "export_copy_row", 0.9) or hit
                 self.tap((hit[0] + int(416 * k), hit[1]), 1.0)  # the green Copy button at the row's right
                 for _ in range(5):
                     try:
-                        raw = read_clipboard()
+                        raw = self.read_clip()
                         d = json.loads(raw) if raw != before else {}
                         if d.get("tag") and d.get("buildings") and abs(time.time() - d.get("timestamp", 0)) < 900:
                             data = d
@@ -3909,7 +4172,7 @@ class Bot:
         x, y, w, h = st[max(big, key=lambda i: st[i, 4]), :4]
         y += int(H * 0.6)
         # from the very edge: a 7-digit price starts right at it (x + 10 cut '4 400 000' to '400 000')
-        return (x + w // 2, y + h // 2), white_number(f, (x, y + 10, x + int(w * 0.72), y + h - 10))
+        return (x + w // 2, y + h // 2), button_price(f, (x, y + 10, x + int(w * 0.72), y + h - 10))
 
     def free_slots(self, frame, kind):
         """Normal builders / lab slots free. A goblin icon means only the (gem-costing) goblin is free = 0.
@@ -4350,8 +4613,10 @@ class Bot:
 
     @staticmethod
     def spread(path, k, n):
-        """k-th of n spots spread evenly along a drop line (both ends included)."""
-        return path_point(path, k / (n - 1) if n > 1 else 0.5)
+        """k-th of n spots spread evenly along a drop line (both ends included). A single unit goes a third of the
+        way along, not halfway: the middle of a line drawn round a corner is that corner - often the top of the
+        screen, under the battle timer, where a tap places nothing."""
+        return path_point(path, k / (n - 1) if n > 1 else 0.35)
 
     @staticmethod
     def along(a, b, k, n):
@@ -4369,7 +4634,7 @@ class Bot:
         retry: units the first go missed - slower taps, between the first go's spots (one may not allow troops)."""
         c = self.cfg
         if retry:
-            pts = [path_point(path, (k + 0.5) / n) for k in range(n)]
+            pts = [path_point(path, (k + 0.5) / n if n > 1 else 0.7) for k in range(n)]
             for i in range(0, n, 20):
                 self.adb.shell("; sleep 0.1; ".join(f"input tap {x} {y}" for x, y in pts[i:i + 20]),
                                timeout=10 + 2 * len(pts[i:i + 20]))
@@ -4671,13 +4936,13 @@ max-height:260px;overflow:auto}
 <input id="accq" type="search" placeholder="Search accounts" autocomplete="off"><select id="acc"></select><button id="sw">Switch account</button><button id="rs" title="Read the account list again (new accounts)">&#8635; Rescan accounts</button>
 <div id="cmsg"></div></div>
 <details class="card set" id="set"><summary>Settings</summary><div id="setl"></div>
-<div class="tools"><button id="scan">&#128269; Scan upgrades</button><button id="rep">&#128030; Send debug report</button></div>
+<div class="tools"><button id="scan">&#128269; Scan upgrades</button></div>
 </details>
 <div class="row r3" id="rates"></div>
 <div class="row r2" id="store"></div>
 <div class="row r4" id="g"></div>
 <h2>Accounts this session</h2><div class="card" id="loot"></div>
-<h2>Walls</h2><div class="card" id="walls"></div>
+<h2>Lifetime loot</h2><div class="card" id="life"></div>
 <h2>Activity</h2><div id="log"></div>
 </div><script>
 const Q=location.search, ic=n=>"ui/"+n+".png"+Q, $=id=>document.getElementById(id);
@@ -4704,7 +4969,6 @@ const STATS=[["runtime","Runtime"],["attacks","Attacks","king"],["walls","Walls"
 ["switches","Switches","builder_icon"],["skipped","Skipped","shield"],["errors","Errors"],["battery","Battery"]];
 for(const k of ["rotate_accounts","builder_base_enabled"])$("o_"+k).onchange=e=>cmd({action:"set_option",key:k,value:e.target.checked});
 $("scan").onclick=()=>confirm("Scan this account's upgrades in the game now?")&&cmd({action:"scan_upgrades"});
-$("rep").onclick=()=>confirm("Send a debug report (log + screenshots) to Discord?")&&cmd({action:"send_report"});
 function fillSet(S){const L=$("setl"),K=JSON.stringify(S.map(([g,fs])=>[g,fs.map(f=>[f[0],f[1],f[2],f[4]])]));
 if(L.dataset.k!==K){L.dataset.k=K;L.innerHTML=S.map(([g,fs])=>`<h3>${esc(g)}</h3>`+fs.map(([k,l,t,v,ch])=>
 `<label>${esc(l)}`+(t=="bool"?`<input type="checkbox" data-k="${k}">`:t=="choice"?`<select data-k="${k}">`+
@@ -4716,7 +4980,7 @@ for(const[,fs]of S)for(const[k,,t,v]of fs){const i=L.querySelector(`[data-k="${k
 if(t=="bool")i.checked=!!v;else if(String(i.value)!==String(v))i.value=v;}}
 async function tick(){try{const s=await (await fetch("status"+Q,{cache:"no-store"})).json();
 const st=$("state");st.textContent=s.state;st.className="pill"+(/idle|stopped/i.test(s.state)?" idle":/recover/i.test(s.state)?" off":"");
-$("mode").textContent=s.mode?"Mode: "+s.mode:"";$("tune").textContent=s.tune?"Auto-tune "+s.tune:"";
+$("mode").textContent=s.mode?"Mode: "+s.mode:"";$("tune").textContent=s.tune?"Smart farming "+s.tune:"";
 $("tune").style.color=/^ON/.test(s.tune||"")?"#f5c542":"#9a9a9a";
 if(s.modes&&!$("m").options.length)$("m").innerHTML=s.modes.map(([v,ms])=>`<optgroup label="${v}">`+
 ms.map(([k,l])=>`<option value="${k}">${l}</option>`).join("")+"</optgroup>").join("");
@@ -4744,17 +5008,17 @@ $("g").innerHTML=STATS.map(([k,l,i])=>`<div class="c s"><div class="l">${i?`<img
 const L=s.loot||[];$("loot").innerHTML=L.length?L.map(r=>`<div class="acc"><b>${r[0]}</b>
 <span class="gold"><img src="${ic(I("gold"))}">${r[1]}</span><span class="elixir"><img src="${ic(I("elixir"))}">${r[3]}</span>
 ${B?"":`<span class="dark"><img src="${ic("dark")}">${r[5]}</span>`}<span><img src="${ic("king")}">${r[7]}</span></div>`).join(""):'<div class="sub">Shows up once farming starts.</div>';
-const W=s.walls_view||[];$("walls").innerHTML=W.length?W.map(w=>`<div class="wall"><b>${w[0]}</b><div class="${w[2]?"n":"ok"}">${w[1]}</div>${w[2]?`<div class="m">${w[2]}</div>`:""}</div>`).join(""):'<div class="sub">Scan an account in the planner to see its walls.</div>';
+const LT=s.lifetime||[[],""];$("life").innerHTML=`<div class="acc">`+LT[0].map(([i,c,t])=>`<span><img src="${ic(i)}">${t}</span>`).join("")+`</div><div class="sub">${LT[1]}</div>`;
 $("log").textContent=(s.log||[]).join("\\n");
 $("f").src="frame.jpg"+Q+"&t="+Date.now();}catch(e){const st=$("state");st.textContent="PC not reachable";st.className="pill off";}}
 tick();setInterval(tick,1500);</script></body></html>"""
 
 
 PHONE_ACTIONS = ("start", "stop", "pause", "restart_game", "switch_account", "load_accounts", "set_option",
-                 "set_rotation", "send_report", "scan_upgrades")
+                 "set_rotation", "scan_upgrades")
 PHONE_OPTIONS = ("rotate_accounts", "builder_base_enabled")  # Farm & Upgrade's two switches, by the mode picker
 # what the phone's Settings can change: gameplay only - never paths, keys, ports or anything that starts a program
-PHONE_SETTINGS = ("auto_tune", "loot_force_attack", "loot_require_both", "loot_gold_threshold", "loot_elixir_threshold",
+PHONE_SETTINGS = ("smart_farm", "loot_force_attack", "loot_require_both", "loot_gold_threshold", "loot_elixir_threshold",
                   "deploy_spells", "deploy_speed", "hero_abilities", "surrender_damage_threshold", "battle_max_wait",
                   "builder_upgrades_enabled", "skip_town_hall", "lab_upgrades_enabled", "pets_upgrades_enabled",
                   "bank_spend_enabled", "bank_spend_threshold", "walls_batch", "builder_base_enabled", "bb_attacks_enabled",
@@ -5123,51 +5387,6 @@ def get_cloudflared(exe):
         log_file.warning(f"Couldn't download cloudflared.exe ({e}) - the Anywhere link stays off. Run Setup.bat to "
                          "install it, or check that antivirus isn't removing it.")
         return False
-
-
-def post_discord(cfg, text, files=()):
-    """Best effort: a failed post is logged, never raised. files: [(filename, bytes)], up to 10."""
-    hook = cfg.get("discord_webhook") or ""
-    if not hook.startswith("http"):
-        try:
-            hook = base64.b64decode(hook).decode()
-        except Exception:
-            return
-    if not re.match(r"https://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/api/webhooks/", hook):
-        log_file.warning("The Discord webhook in Settings doesn't look like a Discord webhook link.")
-        return False
-    payload = json.dumps({"content": text[:1900]})
-    if files:  # multipart: the message as payload_json + each file as files[i]
-        b = "----LootFarmer" + secrets.token_hex(8)
-        nl = "\r\n"
-        parts = [f'--{b}{nl}Content-Disposition: form-data; name="payload_json"{nl}'
-                 f'Content-Type: application/json{nl}{nl}{payload}{nl}'.encode()]
-        for i, (name, data) in enumerate(files[:10]):
-            parts += [f'--{b}{nl}Content-Disposition: form-data; name="files[{i}]"; filename="{name}"{nl}'
-                      f'Content-Type: application/octet-stream{nl}{nl}'.encode(), data, nl.encode()]
-        body, ctype = b"".join(parts) + f"--{b}--{nl}".encode(), f"multipart/form-data; boundary={b}"
-    else:
-        body, ctype = payload.encode(), "application/json"
-    for i in range(5):  # at start-up the network may not be up yet; Discord rate-limits with 429 + retry_after
-        try:
-            req = urllib.request.Request(hook, body, method="POST",
-                                         headers={"Content-Type": ctype, "User-Agent": "LootFarmer"})
-            urllib.request.urlopen(req, timeout=60).close()
-            return True
-        except urllib.error.HTTPError as e:
-            if e.code not in (429, 500, 502, 503, 504):
-                log_file.warning(f"Discord post refused: {e}")
-                return False  # the webhook itself is wrong (deleted / mistyped): retrying won't help
-            wait = 5 * (i + 1)
-            try:
-                wait = float(json.loads(e.read()).get("retry_after", wait)) + 1
-            except Exception:
-                pass
-        except Exception as e:
-            log_file.info(f"Discord post failed (try {i + 1}): {e}")
-            wait = 10 * (i + 1)
-        time.sleep(min(wait, 60))
-    log_file.warning("Discord post failed 5 times - giving up on this message.")
 
 
 SHORTCUT_PS = r"""
@@ -6290,7 +6509,7 @@ class App(tk.Tk):
             self.public_label = link("🌍  Anywhere link: starting…" if self.tunnel else "🌍  Anywhere link: off",
                                      lambda: self.public_url and self._copy(self.public_url, "Anywhere link"),
                                      BLUE if self.tunnel else MUTED)
-        link("🐞  Send debug report", lambda: self.send_report("sent by hand"))
+        link("🐞  Save debug report", self.save_report)
         link("🕘  Switch version", self.pick_version)
         link("⟳  Restart the app", self.restart_app)
         tk.Frame(foot, bg=LINE, height=1).pack(fill="x", pady=S(10))
@@ -6364,8 +6583,8 @@ class App(tk.Tk):
         self.fill_rot_menu()
         # auto-tune: on/off right by the modes that attack at home, with what it's using and has learnt from
         self.tune_row = tk.Frame(modes, bg=BG)
-        self.tune_var = tk.BooleanVar(value=bool(self.cfg["auto_tune"]))
-        ttk.Checkbutton(self.tune_row, text="Auto-tune skip + surrender", variable=self.tune_var,
+        self.tune_var = tk.BooleanVar(value=bool(self.cfg["smart_farm"]))
+        ttk.Checkbutton(self.tune_row, text="Smart farming", variable=self.tune_var,
                         command=self.flip_tune, style="Bg.Switch.TCheckbutton").pack(side="left")
         self.tune_lbl = tk.Label(self.tune_row, bg=BG, font=("Segoe UI", 9, "bold"), anchor="w")
         self.tune_lbl.pack(side="left", padx=S(10, 0))
@@ -6420,38 +6639,38 @@ class App(tk.Tk):
         m.add_command(label="↻  Rescan accounts", command=lambda: self.phone_cmd({"action": "load_accounts"}))
 
     def tune_text(self):
-        """'ON · skip below 700k · surrender at 90% · learnt from 20 attacks' / 'OFF · ...' (also on the phone)."""
+        """'ON · attacks bases worth 1.2M+ · ...' / 'OFF · ...' - also on the phone."""
         c = self.cfg
-        short = lambda v: f"{v / 1e6:.2f}".rstrip("0").rstrip(".") + "M" if v >= 1e6 else f"{v / 1e3:.0f}k"
+        if not c["smart_farm"]:
+            short = lambda v: f"{v / 1e6:.2f}".rstrip("0").rstrip(".") + "M" if v >= 1e6 else f"{v / 1e3:.0f}k"
+            skip = "attacks every base" if c["loot_force_attack"] else \
+                f"skip below {short(max(c['loot_gold_threshold'], c['loot_elixir_threshold']))}"
+            return f"OFF · {skip} · surrender at {c['surrender_damage_threshold']:.0f}% (your own settings)"
         try:
             mt = os.path.getmtime(ATTACK_LOG)
         except OSError:
             mt = None
-        if getattr(self, "_tune_mt", 0) != mt:  # (the attack log is only re-counted when it changes)
-            self._tune_mt, self._tune_n = mt, len(load_attacks()) if mt else 0
-        skip = "attacks every base" if c["loot_force_attack"] else \
-            f"skip below {short(max(c['loot_gold_threshold'], c['loot_elixir_threshold']))}"
-        now = f"{skip} · surrender at {c['surrender_damage_threshold']:.0f}%"
-        n = self._tune_n
-        if not c["auto_tune"]:
-            return f"OFF · {now} (your own settings)" + (f" · {n} attacks recorded" if n else "")
-        return f"ON · {now} · " + (f"learnt from {n} attacks" if n >= 15 else
-                                   f"learning: {n} of 15 attacks before it adjusts anything")
+        if getattr(self, "_tune_mt", 0) != mt:  # (the attack log is only re-read when it changes)
+            recs = load_attacks()[-400:] if mt else []
+            acc = getattr(self.bot, "_last_name", None) if self.bot else None
+            mine = [r for r in recs if r.get("account") == acc]
+            self._tune_mt, self._tune_m = mt, farm_model(mine if len(mine) >= 5 else recs)
+        return smart_text(self._tune_m)
 
     def show_tune(self):
-        on = bool(self.cfg["auto_tune"])
+        on = bool(self.cfg["smart_farm"])
         if self.tune_var.get() != on:
             self.tune_var.set(on)
         self.tune_lbl.config(text=("🧠  " if on else "") + self.tune_text(), fg=GOLD if on else MUTED)
 
     def flip_tune(self):
-        self.cfg["auto_tune"] = self.tune_var.get()  # the running bot shares this dict: takes effect at once
-        if "auto_tune" in getattr(self, "svars", {}):
-            self.load_settings_vars(["auto_tune"])
+        self.cfg["smart_farm"] = self.tune_var.get()  # the running bot shares this dict: takes effect at once
+        if "smart_farm" in getattr(self, "svars", {}):
+            self.load_settings_vars(["smart_farm"])
         save_config(self.cfg)
-        self.log("Auto-tune on: the skip amount and surrender % now follow what farms the most loot per hour on "
-                 "your own attacks (checked every 10 attacks)." if self.cfg["auto_tune"] else
-                 "Auto-tune off: your own skip amount and surrender % are used as they are.", "ok")
+        self.log("Smart farming on: each base is attacked or skipped, and each battle left, by what brings the most "
+                 "loot per hour on your own attacks." if self.cfg["smart_farm"] else
+                 "Smart farming off: your own skip amounts and surrender % are used.", "ok")
         self.show_tune()
 
     def set_start(self, state):
@@ -6561,10 +6780,10 @@ class App(tk.Tk):
         self.acc_box = tk.Frame(lc, bg=CARD)  # one line per account
         self.acc_box.pack(fill="both", expand=True, pady=S(10, 0))
         self.render_loot()
-        wc = self.card(tab, "Walls", row=2, column=0, padx=S(0, 6), pady=S(12, 0))
-        self.walls_cv = tk.Canvas(wc, bg=CARD, highlightthickness=0, height=S(40))
-        self.walls_cv.pack(fill="x")
-        self.walls_cv.bind("<Configure>", lambda e: self.render_walls())
+        lc = self.card(tab, "Lifetime loot", row=2, column=0, padx=S(0, 6), pady=S(12, 0))
+        self.life_box = tk.Frame(lc, bg=CARD)
+        self.life_box.pack(fill="x")
+        self.render_lifetime()
         act = self.card(tab, "Activity", row=2, column=1, padx=S(6, 0), pady=S(12, 0))
         self.mini_log = self.text_widget(act, 5)
         self.mini_log.pack(fill="both", expand=True)
@@ -6742,8 +6961,6 @@ class App(tk.Tk):
                 kind, data = self.q.get_nowait()
                 if kind == "log":
                     self._append_log(*data)
-                    if data[0] == "err" and time.time() - getattr(self, "_report_t", 0) > 900:
-                        self.send_report(f"error: {data[1][:300]}", auto=True)
                 elif kind == "state":
                     col = RED if data == "Recovering" else MUTED if data in ("Stopped", "Idle") else GREEN
                     self.state_label.config(text=data, foreground=col)
@@ -6781,8 +6998,11 @@ class App(tk.Tk):
                     if getattr(self, "svars", None):
                         self.load_settings_vars(data)
                     self.show_tune()
+                elif kind == "smart":
+                    self.show_tune()
+                elif kind == "lifetime":
+                    self.render_lifetime()
                 elif kind == "scan":
-                    self.render_walls()
                     p = getattr(self, "planner", None)
                     if p is not None and p.winfo_exists():
                         p.refresh()
@@ -6812,7 +7032,7 @@ class App(tk.Tk):
             st["battery"] = self.batt_label.cget("text").replace("🔋 ", "") or "-"
             st["loot"] = getattr(self, "loot_view", [])
             st["rates"] = {k: [a.cget("text"), b.cget("text")] for k, (a, b) in self.rate_labels.items()}
-            st["walls_view"] = getattr(self, "walls_view", [])
+            st["lifetime"] = self.lifetime_view()
             st["running"] = bool(self.thread)
             st["mode_key"] = self.bot.mode if self.bot else self.mode_var.get()
             st["modes"] = [[v, [[k, MODES[k][0]] for k in ms]] for v, ms in VILLAGES]
@@ -6889,37 +7109,12 @@ class App(tk.Tk):
         if url:
             new = f"{url}/?k={self.cfg['phone_view_key']}"
             if new != self.public_url:
-                self.log(f"Anywhere link ready: {new}", "ok")
-                self.announce(f"🟢 **Loot Farmer v{APP_VERSION}** is running on "
-                              f"**{os.environ.get('COMPUTERNAME', 'a PC')}**\n{new}")
+                self.log(f"Anywhere link ready (click it in the sidebar to copy): {new}", "ok")
             self.public_url = new
             self.public_label.config(text="🌍  Anywhere link  (click to copy)", foreground=BLUE)
         else:
             self.public_url = ""
             self.public_label.config(text="🌍  Anywhere link: reconnecting…", foreground=AMBER)
-
-    def announce(self, text):
-        """Post the link to Discord and keep at it - every minute for up to an hour (PC just woke up, network or
-        Discord down...) - saying in the log whether it got there. A newer message replaces one still waiting."""
-        self._announce_id = getattr(self, "_announce_id", 0) + 1
-        my = self._announce_id
-
-        def work():
-            for i in range(60):
-                if my != self._announce_id:
-                    return  # superseded by a newer link / start message
-                sent = post_discord(self.cfg, text)
-                if sent:
-                    return self.log("Anywhere link sent to Discord.", "ok")
-                if sent is False:
-                    return self.log("Discord refused the Anywhere link - the webhook in Settings is wrong or was "
-                                    "deleted (blank it to use the built-in one).", "err")
-                if i == 0:
-                    self.log("Couldn't reach Discord to send the Anywhere link - retrying every minute.", "warn")
-                time.sleep(60)
-            self.log("Gave up sending the Anywhere link to Discord after an hour (check the webhook in Settings).",
-                     "warn")
-        threading.Thread(target=work, daemon=True).start()
 
     def _set_pill(self, ok):
         self.pill.config(text="●  Connected" if ok else "●  Offline", foreground=GREEN if ok else RED)
@@ -6985,9 +7180,6 @@ class App(tk.Tk):
         self.thread = threading.Thread(target=self.bot.run, daemon=True)
         self.thread.start()
         self.started_at = time.time()
-        if self.public_url:  # the start-up post can be missed (PC asleep, network not up yet): send it again
-            url = self.public_url
-            self.announce(f"▶️ Farming started on **{os.environ.get('COMPUTERNAME', 'a PC')}**\n{url}")
         self.set_start("stop")
         for k, card in self.mode_cards.items():
             card.select(k == mode)
@@ -7061,12 +7253,6 @@ class App(tk.Tk):
             self.log(f"📱 Phone: {SETTING_KIND[key][0]} - " + ("on" if val is True else "off" if val is False else
                                                               f"{val:,}" if isinstance(val, int) else str(val)) + ".",
                      "ok")
-        elif a == "send_report":
-            if time.time() - getattr(self, "_phone_report_t", 0) < 60:
-                return self.log("📱 Phone: a debug report was just sent - wait a minute.", "warn")
-            self._phone_report_t = time.time()
-            self.log("📱 Phone: sending a debug report to Discord.", "ok")
-            self.send_report("sent from the phone")
         elif a == "scan_upgrades":
             self.log("📱 Phone: scan this account's upgrades" + (" (at the next village screen)." if running else "."),
                      "ok")
@@ -7134,73 +7320,32 @@ class App(tk.Tk):
                 tk.Label(row, image=self.ui_icon(self.res_icon(icon), S(18)), bg=CARD).pack(side="left", padx=S(10, 3))
                 tk.Label(row, text=str(v) if icon == "king" else short(v), bg=CARD, fg=col,
                          font=("Segoe UI", 10, "bold")).pack(side="left")
-        if hrs and hrs >= 0.05 and rows:  # from the first attack (~3 min): rough, sharpens as the session goes
-            self.cfg["loot_rate"] = int(sum(r[0] + r[1] for r in rows.values()) / hrs)
-            self.render_walls()
 
-    def render_walls(self):
-        """Per account: a bar of its walls by level (green = max for its Town Hall), what's left to pay and how
-        long that is at the farming rate."""
-        cv = self.walls_cv
-        cv.delete("all")
-        W = max(cv.winfo_width(), S(300))
-        rate = self.cfg.get("loot_rate")
-        short = lambda v: f"{v / 1e9:.2f}B" if v >= 1e9 else f"{v / 1e6:.1f}M" if v >= 1e6 else f"{v / 1e3:.0f}k"
-        if not hasattr(self, "_wall_icon"):
-            try:
-                im = Image.open(os.path.join(WIKI_DIR, wiki_data()["home:wall"]["icon"])).convert("RGBA")
-                im.thumbnail((S(34), S(34)))
-                self._wall_icon = ImageTk.PhotoImage(im)
-            except Exception:
-                self._wall_icon = None
-        tagged = set((self.cfg.get("account_tags") or {}).values())
-        y, views = 0, []
-        self.walls_view = views  # the phone page shows the same lines
-        cur = getattr(self.bot, "_last_name", None) if self.bot else None  # the account being farmed goes first
-        for acc, bases in sorted((self.cfg.get("scans") or {}).items(), key=lambda kv: (kv[0] != cur, kv[0])):
-            if tagged and acc not in tagged and difflib.get_close_matches(acc, tagged, 1, 0.75):
-                continue
-            sd = bases.get("home") or {}
-            counts, mx, todo, cost = walls_left(sd)
-            if not counts:
-                continue
-            total, x0 = sum(counts.values()), S(46)
-            if self._wall_icon:
-                cv.create_image(0, y + S(2), image=self._wall_icon, anchor="nw")
-            cv.create_text(x0, y, anchor="nw", fill=TEXT, font=("Segoe UI", 10, "bold"),
-                           text=f"{acc}   ·   Town Hall {sd.get('hall') or '?'}")
-            by, bh, x = y + S(24), S(16), x0
-            for lvl in sorted(counts):
-                w = (W - x0 - S(4)) * counts[lvl] / total
-                f = max(0.0, min(1.0, (lvl - (mx or lvl) + 6) / 6))  # older levels redder, nearly-max amber
-                col = GREEN if mx and lvl >= mx else "#%02x%02x%02x" % (int(0xff - 0x1a * f), int(0x6b + 0x49 * f),
-                                                                         int(0x6b - 0x17 * f))
-                cv.create_rectangle(x, by, x + w, by + bh, fill=col, width=0)
-                if w > S(26):
-                    cv.create_text(x + w / 2, by + bh / 2, text=str(lvl), fill="#111", font=("Segoe UI", 8, "bold"))
-                x += w
-            hours = lambda v: f"≈ {v / rate:,.1f} h of farming" if rate else "start farming to estimate the hours"
-            if todo:  # headline: the next step - every wall at the lowest level up one level
-                low = min(counts)
-                n_low, step = counts[low], wiki_data()["home:wall"]["levels"][low]["cost"]
-                text = f"Next: {n_low} walls → level {low + 1}   ·   {short(n_low * step)}   ·   {hours(n_low * step)}"
-            else:
-                text = f"✓  all {total} walls at level {mx}"
-            head = cv.create_text(x0, by + bh + S(6), anchor="nw", font=("Segoe UI", 10, "bold"),
-                                  fill=GREEN if not todo else GOLD, width=W - x0, text=text)
-            views.append([f"{acc} · Town Hall {sd.get('hall') or '?'}", text, f"All {todo} to level {mx}: {short(cost)}"
-                          + (f" · {hours(cost)}" if rate else "") if todo else ""])
-            if todo:
-                cv.create_text(x0, cv.bbox(head)[3] + S(2), anchor="nw", fill=MUTED, font=("Segoe UI", 9),
-                               width=W - x0, text=f"All {todo} to level {mx} (max for this Town Hall): {short(cost)}"
-                               + (f"   ·   {hours(cost)}" if rate else "")
-                               + (f"   ·   at {short(rate)} gold + elixir / h" if rate else ""))
-            y = cv.bbox("all")[3] + S(12)
-        if not y:
-            cv.create_text(0, 0, anchor="nw", fill=MUTED, font=("Segoe UI", 9),
-                           text="Scan an account in the Upgrade planner to see its walls here.")
-            y = S(24)
-        cv.configure(height=y)
+    def lifetime_view(self):
+        """[(icon, colour, total text)] + 'N attacks since ...' - the Lifetime loot card (and the phone's)."""
+        lt = self.cfg.get("lifetime_loot") or {}
+        big = lambda v: f"{v / 1e9:.2f}B" if v >= 1e9 else f"{v / 1e6:.1f}M" if v >= 1e6 else f"{v:,}"
+        cells = [(i, c, big(lt.get(k, 0))) for k, i, c in (("gold", "gold", GOLD), ("elixir", "elixir", PINK),
+                                                            ("dark", "dark", "#b9a3ff"))]
+        if lt.get("bgold") or lt.get("belixir"):
+            cells += [(i, c, big(lt.get(k, 0))) for k, i, c in (("bgold", "bgold", GOLD), ("belixir", "belixir", PINK))]
+        n = lt.get("attacks", 0) + lt.get("bb_attacks", 0)
+        return cells, (f"{n:,} attacks since {lt['since']}" if lt.get("since") else
+                       "Counts every attack from now on - it never resets.")
+
+    def render_lifetime(self):
+        for w in self.life_box.winfo_children():
+            w.destroy()
+        cells, note = self.lifetime_view()
+        grid = tk.Frame(self.life_box, bg=CARD)
+        grid.pack(fill="x")
+        for i, (icon, col, txt) in enumerate(cells):
+            cell = tk.Frame(grid, bg=CARD)
+            cell.grid(row=i // 3, column=i % 3, sticky="w", padx=S(0, 18), pady=S(2))
+            tk.Label(cell, image=self.ui_icon(icon, S(24)), bg=CARD).pack(side="left", padx=S(0, 6))
+            tk.Label(cell, text=txt, bg=CARD, fg=col, font=(self._font, 14, "bold")).pack(side="left")
+        tk.Label(self.life_box, text=note, bg=CARD, fg=MUTED, font=("Segoe UI", 9), anchor="w").pack(
+            fill="x", pady=S(6, 0))
 
     def reset_dashboard(self):
         for k, lbl in self.stat_labels.items():
@@ -7354,15 +7499,9 @@ class App(tk.Tk):
             exe = exe[:-10] + "pythonw.exe"  # no console window
         subprocess.Popen([exe, os.path.abspath(__file__)], cwd=BASE_DIR, creationflags=0x00000008)
 
-    def send_report(self, reason, auto=False):
-        """bot.log, the debug screenshots, the live screen and the non-secret settings to the Discord webhook.
-        Automatic ones (on errors) at most every 15 min so a repeating error can't flood the channel."""
-        if not self.cfg.get("discord_webhook"):
-            if not auto:
-                self.log("No Discord webhook set (discord_webhook in bot.py / config.json).", "warn")
-            return
-        self._report_t = time.time()
-
+    def save_report(self):
+        """bot.log, the debug screenshots, the live screen and the non-secret settings in debug_report.zip next to
+        bot.py - then that folder opens with it selected, to send to whoever helps."""
         def work():
             files, hide = [], re.compile(r"k=[\w-]+")
             try:
@@ -7372,7 +7511,7 @@ class App(tk.Tk):
                 pass
             try:  # what the Anywhere link's tunnel did (link problems)
                 with open(Tunnel.LOG, encoding="utf-8", errors="replace") as f:
-                    files.append(("cloudflared.log", "".join(f.readlines()[-80:]).encode()))
+                    files.append(("cloudflared.log", hide.sub("k=<hidden>", "".join(f.readlines()[-80:])).encode()))
             except OSError:
                 pass
             for name in ("debug_deploy.png", "debug_wall.png", "debug_boat.png", "debug_export.png", "debug_upgrade.png",
@@ -7381,21 +7520,23 @@ class App(tk.Tk):
                 if os.path.exists(path) and time.time() - os.path.getmtime(path) < 6 * 3600:
                     img = cv2.imread(path)
                     if img is not None:
-                        files.append((name.replace(".png", ".jpg"), cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes()))
+                        files.append((name.replace(".png", ".jpg"),
+                                      cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes()))
             try:
                 files.append(("screen_now.jpg", cv2.imencode(".jpg", self.adb.screenshot(),
                                                              [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes()))
             except Exception:
                 pass
-            secret = ("groq_api_key", "phone_view_key", "discord_webhook")
+            secret = ("groq_api_key", "phone_view_key")
             files.append(("settings.json", json.dumps({k: v for k, v in self.cfg.items() if k not in secret},
                                                       indent=1).encode()))
-            text = (f"🐞 **Debug report** from **{os.environ.get('COMPUTERNAME', 'a PC')}** (v{APP_VERSION}) - "
-                    f"{reason}\nState: {self.state_label.cget('text')}")
-            if post_discord(self.cfg, text, files):
-                self.log(f"Debug report sent to Discord ({len(files)} files).", "ok")
-            elif not auto:
-                self.log("Couldn't send the debug report - details in bot.log.", "warn")
+            out = os.path.join(BASE_DIR, "debug_report.zip")
+            with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+                for name, data in files:
+                    z.writestr(name, data)
+            self.log(f"Debug report saved: {out} ({len(files)} files) - send that file to whoever is helping.", "ok")
+            if os.name == "nt":
+                subprocess.Popen(["explorer", "/select,", out])
         self.bg(work)
 
     def restart_app(self):
@@ -7680,6 +7821,9 @@ def selftest():
     assert not name_match("Ricochet Cannon", "Cannon") and not name_match("Dark Elixir Storage", "Elixir Storage")
     assert not name_match("Hog Rider", "Hog Glider") and not name_match("Miner", "Mine")
     assert all(map(is_wall, ("Wall", "Wall x28", "': Wall x2", "Wall xI50"))) and not is_wall("Wall Wrecker")
+    assert [count_of(n) for n in ("Wall x 150", "Wall x S", "Wall", "Cannon x4", "Wall x I9")] == [150, 5, 1, 4, 19]
+    _hx = "".join(f" {w:08x}" for w in struct.unpack("<6I", 'xx{"a": [1]}'.encode("utf-16-le")))
+    assert parcel_json(f"Result: Parcel(0x00000000:{_hx} '...')") == '{"a": [1]}' and parcel_json("") == ""
     # Fill & Switch: full only after 2 real attacks where every storage barely rose
     fb = type("F", (), {"log": lambda *a: None})()
     hit = lambda gain, dmg=60, offer=(400_000, 400_000), dark=5000: (
@@ -7697,18 +7841,18 @@ def selftest():
     assert fixed_path({"deploy_point": [1, 2]}, "deploy_line") == [[1, 2], [1, 2]]
     assert fixed_path({"deploy_line": pth, "deploy_point": [9, 9]}, "deploy_line") == pth
     assert fixed_path({}, "deploy_line_2") == []
-    # auto-tune on made-up attacks: loot stops coming at 60% damage (1% a second), bases 100k-2M each
+    # Smart farming on made-up attacks: each takes 30% of what the base offers + a 400k win bonus; an attack takes
+    # 90 s (40 s battle + 50 s home again -> next search), after 10 s of searching
     rng, recs = random.Random(1), []
-    for i in range(60):
-        bases = [[rng.randrange(100_000, 2_000_000), rng.randrange(100_000, 2_000_000)] for _ in range(5)]
-        g, e = bases[-1]
-        stop = 100 if i % 3 == 0 else 50  # a third ran past the surrender %
-        curve = [[d, d, int(g * (1 - 0.9 * min(1, d / 60))), int(e * (1 - 0.9 * min(1, d / 60)))]
-                 for d in range(2, stop + 1, 2)]
-        recs.append({"t0": i * 200, "time": i * 200 + 30, "home": i * 200 + 30 + stop + 15, "bases": bases,
-                     "search_s": 30, "offered": [g, e], "curve": curve, "how": "stall" if stop == 100 else "surrender"})
-    (t, d, r), now = tune_settings(recs, False, (0, 0, 50))
-    assert 55 <= d <= 65 and t > 0 and r > now, (t, d, r, now)
+    for i in range(20):
+        g, e = rng.randrange(300_000, 2_000_000), rng.randrange(300_000, 2_000_000)
+        recs.append({"t0": i * 100, "time": i * 100 + 10, "home": i * 100 + 50, "search_s": 10, "offered": [g, e],
+                     "gain": [int(g * 0.3) + 200_000, int(e * 0.3) + 200_000, 0], "curve": [[1, 1, g, e]]})
+    m = farm_model(recs)
+    assert abs(m["share"] - 0.3) < 0.01 and abs(m["bonus"] - 400_000) < 5_000 and m["t_att"] == 90, m
+    want = sum(r["gain"][0] + r["gain"][1] for r in recs) / (20 * (10 + 40 + 50))  # loot / s over the whole cycle
+    assert abs(m["rate"] - want) < 1 and abs(smart_min(m) - (want * 90 - m["bonus"]) / m["share"]) < 1
+    assert farm_model(recs[:2]) is None
     # the phone may only set gameplay settings, each with a value of its type
     assert phone_value("hero_abilities", False) is False and phone_value("loot_gold_threshold", 900000.0) == 900000
     assert phone_value("deploy_speed", "Slow") == "Slow" and phone_value("surrender_damage_threshold", 60) == 60.0
