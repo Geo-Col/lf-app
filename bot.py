@@ -75,7 +75,7 @@ except ImportError:
 # ---------------------------------------------------------------------------
 # Paths, constants, config
 # ---------------------------------------------------------------------------
-APP_VERSION = 87  # bumped by `python bot.py --publish`; friends get an Update button when GitHub has a higher one
+APP_VERSION = 88  # bumped by `python bot.py --publish`; friends get an Update button when GitHub has a higher one
 APP_ID = "GeoCol.LootFarmer"  # Windows taskbar identity (window + Start menu / desktop shortcuts)
 UPDATE_REPO = "Geo-Col/lf-app"  # was Geo-Col/LootFarmer (GitHub redirects the old name)
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -127,6 +127,13 @@ BUTTONS = [
     ("replay_return_home", "Return Home after that replay  - recovery"),
     ("chest_skip", "Chest event: the chest room's Skip  - events"),
     ("chest_continue", "Chest event: reward Continue  - events"),
+    ("stuck_pig_room", "Piggy-bank reward room the game hangs on (relaunch)  - recovery"),
+    ("daily_reward", "Daily Reward!: the popup's title  - popups"),
+    ("daily_claim", "Daily Reward!: the green Claim  - popups"),
+    ("event_guide", "Event intro: the event character talking (tap on)  - events"),
+    ("reward_recommended", "Pick a Reward: the thumbs-up on the recommended card  - events"),
+    ("snack_room", "Snack box: the kitchen table (bowl, right)  - events"),
+    ("snack_continue", "Snack box: the item's Continue  - events"),
     ("bb_cart_title", "Elixir Cart window title  - builder base"),
     ("bb_cart_collect", "Elixir Cart green Collect  - builder base"),
     ("bb_bonus_title", "'Star Bonus!' popup title  - builder base"),
@@ -189,6 +196,7 @@ DEFAULTS = {
     "loot_recheck_delay": 1.5,
     "loot_max_plausible": 20000000,
     "surrender_damage_threshold": 50,
+    "reward_recommended": True,  # 'Pick a Reward!': the game's thumbs-up card (an event's currency) over loot
     "keep_looting_left": 900000,  # gold + elixir still on the base: play on past the surrender point (0 = off)
     "damage_confirm_count": 2,
     "battle_max_wait": 180,
@@ -218,7 +226,8 @@ DEFAULTS = {
     "bb_lab_upgrades": True,
     "bb_bonus_days": {},  # account -> date its daily Star Bonus was collected (no more attacks that day)
     "bank_spend_threshold": 15000000,
-    "walls_batch": 5,  # Walls mode: farm until this many walls are affordable, then buy them in one go
+    "walls_batch": 5,  # (old Walls-mode setting, no longer used)
+    "walls_trigger": 25000000,  # Walls mode: a storage that reaches this is spent on walls (gold and elixir each on their own)
     "bank_scroll_duration_ms": 600,
     "bank_scroll_delay": 0.6,
     "bank_post_spend_delay": 1.0,
@@ -273,6 +282,7 @@ SETTINGS = [
         ("hero_ability_delay", "Use abilities this long after deploying (s)", float),
         ("hold_deploy", "Hold-to-deploy (single drop spot only)", bool),
         ("surrender_damage_threshold", "Surrender at damage %", float),
+        ("reward_recommended", "Battle rewards: take the game's recommended card (event currency)", bool),
         ("keep_looting_left", "Play on while this much loot is left and still coming in", int),
         ("damage_confirm_count", "Damage reads in a row", int),
         ("damage_stall_seconds", "Surrender if damage stalls for (s)", float),
@@ -288,7 +298,7 @@ SETTINGS = [
         ("pets_upgrades_enabled", "Pet House: upgrade pets", bool),
         ("bank_spend_enabled", "Buy walls when storage is full", bool),
         ("bank_spend_threshold", "Spend when storage >=", int),
-        ("walls_batch", "Walls mode: buy once there's enough for N walls", int),
+        ("walls_trigger", "Walls mode: spend a storage on walls once it reaches", int),
         ("bank_scroll_duration_ms", "List swipe duration (ms)", int),
         ("bank_scroll_delay", "Pause after swipe (s)", float),
         ("bank_post_spend_delay", "Pause after purchase (s)", float),
@@ -942,13 +952,20 @@ def troop_bar(frame):
     cw = int(W * 0.0685)  # card width, ~131px at 1920
     cards, end = [], -1
     bar_hsv = cv2.cvtColor(frame[ya:yb], cv2.COLOR_BGR2HSV)
-    for a in peaks:
-        if a <= end:
+    # a card's outline runs the bar's full height; busy card art (Lightning's bolts, icons) makes shorter edges
+    # inside a card - starting a card there shifted every card after it (Lightning read as 'empty', the next lost)
+    strong = []
+    for x in range(1, W - 1):
+        if col[x] > 0.9 and col[x] >= col[x - 1] and col[x] >= col[x + 1] and (not strong or x - strong[-1] >= 8):
+            strong.append(x)
+    for a in (strong if len(strong) >= 4 else peaks):
+        if a <= end + 8:  # (the last card's own right edge, a pixel or two on; the gap to the next card is ~13)
             continue
         inside = bar_hsv[:, a + 5:a + 12]
-        if inside[:, :, 1].mean() > 100 and inside[:, :, 2].mean() < 110:
+        if inside[:, :, 1].mean() > 100 and inside[:, :, 2].mean() < 95:  # (the gap between cards ~84; a dark card's own edge ~107)
             continue  # dark blue bar background, not a card (e.g. a selected card's thick border)
-        b = next((p for p in peaks if cw - 6 <= p - a <= cw + 16), None)  # +16: a selected card's white border
+        b = min((p for p in peaks if cw - 6 <= p - a <= cw + 16), key=lambda p: abs(p - a - int(W * 0.069)),
+                default=None)  # the edge nearest one card-width on (+16: a selected card's white border)
         if b:
             cards.append((a, b))
             end = b
@@ -1630,6 +1647,10 @@ class Bot:
                             self.log("Leaving the replay of an attack on this village.")  # mid-attack shows it)
                             self.tap(self.v.find(frame, "replay_return_home", 0.9), 2.0)
                             unknown_since = None
+                        elif self.daily_reward(frame):  # login calendar: claim today's, then close
+                            unknown_since = None
+                        elif self.hung_room(frame):  # the piggy-bank reward room the game hangs on
+                            unknown_since = None
                         elif self.close_popup(frame):  # a window's red X: always just closes it
                             unknown_since = None
                         elif self.v.find(frame, "goblin_gem_prompt", 0.85):  # 'Hey Chief!': pay gems for the
@@ -1641,7 +1662,8 @@ class Bot:
                             self.adb.back()
                             self.sleep(1.0)
                         elif stuck >= 3 and backs == 0:  # most popups close with Back: try that before asking Groq
-                            self.log("Unrecognised screen - pressing Back once.")
+                            self.log("Unrecognised screen - pressing Back once (saved as debug_unknown.png).")
+                            cv2.imwrite(os.path.join(BASE_DIR, "debug_unknown.png"), frame)
                             self.adb.back()
                             backs += 1
                             self.sleep(1.0)
@@ -1755,6 +1777,16 @@ class Bot:
         now = (storage.get("gold"), storage.get("elixir"), dark)
         name = self.account_name(frame)
         pre, self._pre = self._pre, None
+        if getattr(self, "_battle", None) is None:  # left for an attack that never happened (a popup, a box):
+            pre = None                              # nothing was looted - no gain to credit
+        if pre and pre[0] == name and None not in now[:2] and None not in pre[1][:2] \
+                and any(n < p * 0.9 for n, p in zip(now[:2], pre[1][:2])):
+            # a storage never drops in an attack: a counter still rolling up after the battle ('44') - look again
+            self.sleep(1.2)
+            f = self.shot()
+            storage = self.read_storage(f)
+            now = (storage.get("gold"), storage.get("elixir"), white_number(f, self.cfg["ocr_regions"].get(
+                "bank_dark_region", tuple(int(v * k) for v in (1560, 225, 1830, 300)))))
         if pre and pre[0] == name and None not in now[:2] and None not in pre[1][:2]:
             gain = [max(0, (n or 0) - (p or 0)) if n is not None and p is not None else 0 for n, p in zip(now, pre[1])]
             self.note_full(name, gain, now)
@@ -1844,7 +1876,7 @@ class Bot:
         """Settings now lives in the profile window: the player card (top-left) -> its Settings tab."""
         for _ in range(3):  # popups (Hero Journey, chests) can sit over the village and eat the tap
             f = self.shot()
-            if self.at_village(f) or not (self.hero_journey(f) or self.event_chest(f) or self.close_popup(f)):
+            if self.at_village(f) or not (self.hero_journey(f) or self.event_chest(f) or self.daily_reward(f) or self.close_popup(f)):
                 break
         k = self.shot().shape[1] / 1920
         self.tap((int(90 * k), int(120 * k)), 1.8)
@@ -1876,8 +1908,13 @@ class Bot:
     def tutorial(self, frame):
         """The game's one-off tutorials after the redesign (the Builder Menu, 'Settings has moved'...): the guide
         talks, sometimes with an arrow at a button. Follow the arrow (only ever Build), else tap a blank spot -
-        never a button. True if one was showing."""
-        if not self.v.find(frame, "tutorial_guide", 0.85):
+        never a button. Events' intros (the Craft Event's hooded smith: 'Greetings Chief!...') too.
+        True if one was showing."""
+        k = frame.shape[1] / 1920
+        bubble = frame[int(545 * k):int(690 * k), int(500 * k):int(920 * k)]  # the guide's white speech bubble
+        above = frame[int(440 * k):int(500 * k), int(500 * k):int(920 * k)]   # (same spot whatever the pose)
+        talking = (bubble.min(axis=2) > 225).mean() > 0.5 and (above.min(axis=2) > 225).mean() < 0.3  # not clouds
+        if not (talking or self.v.find(frame, "tutorial_guide", 0.85) or self.v.find(frame, "event_guide", 0.85)):
             return False
         k = frame.shape[1] / 1920
         if self.v.find(frame, "tutorial_arrow_build", 0.85):
@@ -1993,12 +2030,21 @@ class Bot:
                 self.log("Every wall is max for this Town Hall - nothing left to buy. Stopping.", "ok")
                 self.stop_evt.set()
                 raise Abort()
-            # every trip into the builder list costs ~30 s however many walls it buys: farm until N are
-            # affordable, then buy them in one go - but at once in a storage that looks full (loot would go to waste)
-            full = self.__dict__.get("_full_n", {}).get(self._last_name or "?", [0, 0, 0])
-            batch = max(1, int(self.cfg["walls_batch"]))
-            if self.spend_bank(storage, price and {c: price * (1 if full[i] else batch)
-                                                   for i, c in enumerate(("gold", "elixir"))}):
+            # every trip into the builder list costs ~30 s: each storage farms up to the trigger (25M by default),
+            # then is spent on walls until it can't pay for another - gold and elixir each on their own, so one
+            # never sits full (wasting loot) waiting for the other
+            trig = int(self.cfg.get("walls_trigger") or 25000000)
+            have = {"gold": storage.get("gold") or 0, "elixir": storage.get("elixir") or 0}
+            drain = self.__dict__.setdefault("_walls_drain", {}).setdefault(self._last_name or "?", set())
+            need = price or 1
+            for c in ("gold", "elixir"):
+                if c not in drain and have[c] >= trig:
+                    drain.add(c)
+                    self.log(f"Walls: {c} is at {have[c]:,} - buying walls with it until it's spent.", "ok")
+                elif c in drain and have[c] < need:
+                    drain.discard(c)
+                    self.log(f"Walls: {c} spent - farming it up again.", "ok")
+            if drain and self.spend_bank(storage, {c: need if c in drain else 10 ** 12 for c in ("gold", "elixir")}):
                 return
             if getattr(self, "_no_wall_rows", False):  # the builder list has no Wall row left
                 self.log("Every wall on this account is max - nothing left to buy. Stopping.", "ok")
@@ -2006,9 +2052,11 @@ class Bot:
                 raise Abort()
             return self.attack_now()
         for kind in ("builder", "lab", "pets"):
+            sv = self._saving_home if kind == "builder" else None
+            have = {"gold": storage.get("gold"), "elixir": storage.get("elixir"), "dark": self._cur[1][2]}
+            if sv and sv[0] == self._last_name and (have.get(sv[2]) or 0) >= sv[1]:
+                self._upgrade_backoff[kind] = 0  # the plan's target is affordable now: go and buy it
             if self.cfg[f"{kind}_upgrades_enabled"] and time.time() >= self._upgrade_backoff.get(kind, 0):
-                sv = self._saving_home if kind == "builder" else None
-                have = {"gold": storage.get("gold"), "elixir": storage.get("elixir"), "dark": self._cur[1][2]}
                 if sv and sv[0] == self._last_name and time.time() < sv[3] and have.get(sv[2]) is not None \
                         and have[sv[2]] < sv[1]:
                     continue  # still short of the plan's next target: no need to open the list
@@ -2077,6 +2125,21 @@ class Bot:
         zoom_out(self.adb, times=2)
         touch_release(self.adb)
         pan_view(self.adb, self.cfg["deploy_pan"])
+
+    def reset_home_view(self):
+        """Selecting a wall (builder list -> Wall row) zooms the camera right in on it, and the next battle then
+        starts from that zoom. After every wall trip: close the list if it's open, let the camera glide settle,
+        zoom fully out again and lift every finger."""
+        try:
+            f = self.shot()
+            if panel_box(f):
+                self.tap(top_bar(f, "builder")[0], 1.0)
+            self.sleep(1.0)
+            zoom_out(self.adb, times=3)
+            touch_release(self.adb)
+            self.sleep(0.4)
+        except Exception as e:
+            log_file.info(f"home view reset: {e}")
 
     def check_view(self):
         """Right before deploying: is the camera really in the corner? One more pan tells - in the corner nothing
@@ -2259,6 +2322,8 @@ class Bot:
         g, e = self.read_pair(frame, STORAGE_PROMPT, "use_groq_for_bank",
                               ("bank_gold_region", "bank_elixir_region"), False,
                               cap=99_999_999)  # storages hold far more than any base's loot
+        if g and g == e:  # both read as the same number: something (a bonus popup) covers them
+            g = e = None
         s = {"gold": g, "elixir": e}
         if g is not None or e is not None:
             self.emit("storage", dict(s, village=village))
@@ -2449,24 +2514,55 @@ class Bot:
         self.tap(hit, 1.2)
         return True
 
+    def hung_room(self, frame):
+        """The piggy-bank reward room the game sometimes hangs on while loading an account (no 'Tap!', ignores
+        every tap and Back): after 20 s there, relaunch the game - it then loads fine."""
+        if not self.v.find(frame, "stuck_pig_room", 0.85):
+            self._pig_since = None
+            return False
+        self._pig_since = getattr(self, "_pig_since", None) or time.time()
+        if time.time() - self._pig_since > 20:
+            self._pig_since = None
+            self.recover_game("the game hung on the piggy-bank reward room")
+        else:
+            self.sleep(2.0)
+        return True
+
+    def daily_reward(self, frame):
+        """The 'Daily Reward!' login calendar: tap today's green Claim, else close it (X, top right)."""
+        if not self.v.find(frame, "daily_reward", 0.85):
+            return False
+        claim = self.v.find(frame, "daily_claim", 0.85)
+        if claim:
+            self.log("Daily Reward: claiming today's item.", "ok")
+            self.tap(claim, 2.0)
+        else:
+            k = frame.shape[1] / 1920
+            self.tap((int(1616 * k), int(150 * k)), 1.5)
+        return True
+
     def event_chest(self, frame):
         """Chest event (after a 'Claim Reward' victory): the chest room - tap the chest until it opens (4 hammer
         taps for a common one), then the reward's Continue. Never Skip: that asks 'Skip Chest opening?' and needs a
-        Yes. The room is told by its scenery (Skip only shows sometimes). True if it was showing."""
-        in_room = lambda f: self.v.find(f, "chest_room", 0.78) or self.v.find(f, "chest_skip", 0.8)
-        hit = self.find(frame, "chest_continue")
+        Yes. The room is told by its scenery (Skip only shows sometimes). True if it was showing.
+        Snack boxes (the kitchen table, 'Tap!', rolling pins = taps left) open the same way: tapped open, then the
+        item's Continue (it goes to the Temporary Storage)."""
+        in_room = lambda f: (self.v.find(f, "chest_room", 0.78) or self.v.find(f, "chest_skip", 0.8)
+                             or self.v.find(f, "snack_room", 0.8))
+        cont = lambda f: self.find(f, "chest_continue") or self.v.find(f, "snack_continue", 0.8)
+        hit = cont(frame)
         if hit:
-            self.log("Event chest opened.", "ok")
+            self.log("Event chest / snack box opened - item claimed.", "ok")
             self.tap(hit, 1.5)
             return True
         if not in_room(frame):
             return False
-        for _ in range(10):
+        for _ in range(14):
             self.tap((960, 600), 0.8)
             f = self.shot()
-            hit = self.find(f, "chest_continue")
+            hit = cont(f)
             if hit:
-                self.log("Event chest opened.", "ok")
+                self.log("Event chest / snack box opened - item claimed.", "ok")
                 self.tap(hit, 1.5)
                 return True
             if not in_room(f):
@@ -2479,6 +2575,19 @@ class Bot:
         if not self.v.find(frame, "pick_reward_title", 0.85):
             return False
         k = frame.shape[1] / 1920
+        thumb = None
+        if self.cfg.get("reward_recommended", True):
+            for i in range(3):  # the cards fade in: a frame from the first moment shows them faint
+                thumb = self.v.find(frame, "reward_recommended", 0.85)
+                if thumb or i == 2:
+                    break
+                self.sleep(0.5)
+                frame = self.shot()
+        if thumb:  # the game's thumbs-up card (during an event: its currency - what the event track needs)
+            x = min((578, 964, 1350), key=lambda c: abs(c * k - (thumb[0] - 100 * k)))
+            self.tap((int(x * k), int(560 * k)), 1.0)
+            self.log("Picked the game's recommended battle reward (the event currency).")
+            return True
         hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
         best, pick = 1500 * k * k, (int(964 * k), int(560 * k))  # a troop card scores ~300 (its level badge)
         for x in (578, 964, 1350):
@@ -2568,7 +2677,9 @@ class Bot:
                 self.log(f"{cur.title()} read {val:,} then {again} - not sure, skipping this time.", "warn")
                 continue
             did = True
-            if self.buy_wall(cur, val):
+            bought = self.buy_wall(cur, val)
+            self.reset_home_view()  # the wall selection zoomed the camera in: back out before the next battle
+            if bought:
                 break  # (both storages may have paid: the next look at the village reads them again)
             elif getattr(self, "_no_wall_rows", False):  # no 'Wall' row on the list: they're all max here
                 self._bank_backoff.update(gold=time.time() + 6 * 3600, elixir=time.time() + 6 * 3600)
@@ -2737,6 +2848,14 @@ class Bot:
             self.sleep(0.5)
 
     def wall_rows(self, icon):
+        rows = self._wall_rows(icon)
+        acc = self._last_name or "?"
+        if not rows and not getattr(self, "_no_list", False) and self.__dict__.get("_wall_page", {}).get(acc):
+            self._wall_page[acc] = 0  # the list changed since (rows bought / finished): from the top this time
+            rows = self._wall_rows(icon)
+        return rows
+
+    def _wall_rows(self, icon):
         """Open the builder list and read its 'Wall xN' rows: [(price, count, (x, y) now)], the list left on the page
         that shows them. This account's wall rows started on page N last time: dragged straight there (no reading on
         the way), and only rows priced like a wall get their name read (the slow part)."""
@@ -2782,7 +2901,7 @@ class Bot:
             page += 1
         return list(seen.values())
 
-    def buy_home_walls(self, cur, balance, region):
+    def buy_home_walls(self, cur, balance, region, _other_pass=True):
         """Home walls, in as few trips into the builder list as possible: the 'Wall xN' row whose walls spend the
         most of `balance` in one go (count x price - a lone cheap wall would waste the trip), all of them bought
         together (Upgrade More, Add Wall up to what's affordable), then - with the bar still open - the same walls'
@@ -2791,13 +2910,18 @@ class Bot:
         self._no_list = False
         rows = self.wall_rows(icon)
         self._no_wall_rows = not rows and not self._no_list or self._no_list  # (a maxed village has no list)
+        if not rows and self._no_wall_rows and self.wall_price():  # the export says walls are left: a misread list
+            self._no_wall_rows = False
+            self.wall_fail("no Wall row found in the builder list (walls are left on this account)", self.shot())
         if not rows:
             if panel_box(self.shot()):
                 self.tap(icon, 1.0)
             return False
         if balance is None:
             balance = max(pr for pr, _, _ in rows)
-        best = max(rows, key=lambda r: (min(r[1], balance // r[0]) * r[0], -r[0]))  # most spent, then cheapest
+        # the weakest walls first: the cheapest row (lowest level) that's affordable, as many of them as it pays for
+        # (the bar left open then takes those same walls on up while the storage still pays)
+        best = min((r for r in rows if r[0] <= balance), key=lambda r: r[0], default=min(rows, key=lambda r: r[0]))
         price, count, xy = best
         if price > balance:
             self._wall_too_dear = min(pr for pr, _, _ in rows)
@@ -2841,11 +2965,16 @@ class Bot:
                 break
             bought, (paid, after, n_sel) = True, r
             balance = after if after is not None else balance - paid
-            other = "elixir" if cur == "gold" else "gold"  # the other storage can pay the next level too
+        # The other storage (e.g. elixir after gold) is never paid from the bar left open here: that bar can be gone
+        # or hold the wrong walls. It gets its own fresh trip - builder list -> Wall row -> bar - like the first one.
+        if bought and _other_pass:
+            other = "elixir" if cur == "gold" else "gold"
             oreg = self.cfg["ocr_regions"].get(f"bank_{other}_region")
             obal = white_number(self.shot(), oreg) if oreg else None
-            if obal and obal > balance:
-                cur, balance, region = other, obal, oreg
+            if obal and obal >= min(pr for pr, _, _ in rows):
+                self.log(f"Walls: {other} can pay for more ({obal:,}) - back into the builder list for it.")
+                self.sleep(0.5)
+                self.buy_home_walls(other, obal, oreg, _other_pass=False)
         return bought
 
     def wall_bar_buy(self, cur, balance, unit, n_want, region, n_sel=None):
@@ -4586,7 +4715,10 @@ class Bot:
                 self.emit("state", f"Home village ({self._last_name})")
                 self.emit("scan", self._last_name)  # the Walls card puts this account first
                 return True
-            if self.tutorial(f) or self.hero_journey(f) or self.event_chest(f) or self.close_popup(f):
+            if self.tutorial(f) or self.hero_journey(f) or self.event_chest(f) or self.daily_reward(f) or self.close_popup(f):
+                continue
+            if self.hung_room(f):
+                end = max(end, time.time() + 120)  # the relaunch reloads this same account: wait for it
                 continue
             if self.find(f, "wall_okay_button") or time.time() > end - 105 + 6 * (backs + 1):
                 if backs >= 2 and backs % 2 == 0 and self.groq_on("groq_supervisor"):
@@ -4760,8 +4892,8 @@ class Bot:
         self.bump("recoveries")
         self.game_relaunches += 1
         self.emit("state", "Recovering")
-        if self.game_relaunches > 2 and self.emulator_restart_allowed():
-            self.log(f"Recovery: {reason}. Game relaunch didn't help twice - restarting the emulator.", "err")
+        if self.game_relaunches > 4 and self.emulator_restart_allowed():  # (a game screen that survives relaunches - a box, an event - isn't fixed by one)
+            self.log(f"Recovery: {reason}. Game relaunch didn't help 4 times - restarting the emulator.", "err")
             self.restart_emulator()
             self.game_relaunches = 0
             return
@@ -5021,7 +5153,7 @@ PHONE_OPTIONS = ("rotate_accounts", "builder_base_enabled")  # Farm & Upgrade's 
 PHONE_SETTINGS = ("smart_farm", "loot_force_attack", "loot_require_both", "loot_gold_threshold", "loot_elixir_threshold",
                   "deploy_spells", "deploy_speed", "hero_abilities", "surrender_damage_threshold", "battle_max_wait",
                   "builder_upgrades_enabled", "skip_town_hall", "lab_upgrades_enabled", "pets_upgrades_enabled",
-                  "bank_spend_enabled", "bank_spend_threshold", "walls_batch", "builder_base_enabled", "bb_attacks_enabled",
+                  "bank_spend_enabled", "bank_spend_threshold", "walls_trigger", "builder_base_enabled", "bb_attacks_enabled",
                   "bb_builder_upgrades", "bb_lab_upgrades", "bb_visit_hours", "rotate_accounts", "stop_when_all_busy")
 SETTING_KIND = {k: (label, kind) for _, _, fs in SETTINGS for k, label, kind in fs}
 
