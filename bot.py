@@ -75,7 +75,7 @@ except ImportError:
 # ---------------------------------------------------------------------------
 # Paths, constants, config
 # ---------------------------------------------------------------------------
-APP_VERSION = 88  # bumped by `python bot.py --publish`; friends get an Update button when GitHub has a higher one
+APP_VERSION = 89  # bumped by `python bot.py --publish`; friends get an Update button when GitHub has a higher one
 APP_ID = "GeoCol.LootFarmer"  # Windows taskbar identity (window + Start menu / desktop shortcuts)
 UPDATE_REPO = "Geo-Col/lf-app"  # was Geo-Col/LootFarmer (GitHub redirects the old name)
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -266,8 +266,7 @@ SETTINGS = [
     ("Loot", "Which bases are worth attacking.", [
         ("loot_force_attack", "Attack every base (skip loot check)", bool),
         ("loot_require_both", "Require gold AND elixir (off = either)", bool),
-        ("smart_farm", "Smart farming: skip + surrender for the most loot per hour (the amounts below are only "
-                       "used until it has 3 attacks to go on)", bool),
+        ("smart_farm", "Smart farming (learns the best skip + surrender)", bool),
         ("loot_gold_threshold", "Minimum gold", int),
         ("loot_elixir_threshold", "Minimum elixir", int),
         ("loot_settle_delay", "Wait before first read (s)", float),
@@ -279,11 +278,11 @@ SETTINGS = [
         ("deploy_speed", "Troop & spell placing speed", tuple(DEPLOY_SPEEDS)),
         ("deploy_pan", "Camera corner before deploying", ("top-left", "top-right", "bottom-left", "bottom-right", "off")),
         ("hero_abilities", "Use hero abilities", bool),
-        ("hero_ability_delay", "Use abilities this long after deploying (s)", float),
+        ("hero_ability_delay", "Abilities after deploying (s)", float),
         ("hold_deploy", "Hold-to-deploy (single drop spot only)", bool),
         ("surrender_damage_threshold", "Surrender at damage %", float),
-        ("reward_recommended", "Battle rewards: take the game's recommended card (event currency)", bool),
-        ("keep_looting_left", "Play on while this much loot is left and still coming in", int),
+        ("reward_recommended", "Battle reward: take the event currency", bool),
+        ("keep_looting_left", "Play on while loot left is over", int),
         ("damage_confirm_count", "Damage reads in a row", int),
         ("damage_stall_seconds", "Surrender if damage stalls for (s)", float),
         ("battle_max_wait", "Surrender after (s) regardless", float),
@@ -298,7 +297,7 @@ SETTINGS = [
         ("pets_upgrades_enabled", "Pet House: upgrade pets", bool),
         ("bank_spend_enabled", "Buy walls when storage is full", bool),
         ("bank_spend_threshold", "Spend when storage >=", int),
-        ("walls_trigger", "Walls mode: spend a storage on walls once it reaches", int),
+        ("walls_trigger", "Walls mode: spend a storage at", int),
         ("bank_scroll_duration_ms", "List swipe duration (ms)", int),
         ("bank_scroll_delay", "Pause after swipe (s)", float),
         ("bank_post_spend_delay", "Pause after purchase (s)", float),
@@ -315,7 +314,7 @@ SETTINGS = [
                  "Supercell ID account. All busy everywhere = keep farming here and re-check in 30 min.", [
         ("rotate_accounts", "Rotate accounts", bool),
         ("stop_when_all_busy", "Stop the bot when every account is busy", bool),
-        ("accounts", "Only these (comma list, blank = all)", str),
+        ("accounts", "Only these (blank = all)", str),
     ]),
     ("Recovery", "Game relaunch is always on. Emulator restart needs the .exe path.", [
         ("watchdog_enabled", "Allow emulator restart", bool),
@@ -1700,6 +1699,16 @@ class Bot:
                 except Exception:
                     self.bump("errors")
                     self.log("Unexpected error, carrying on:\n" + traceback.format_exc(limit=4), "err")
+                    errs = self.__dict__.setdefault("_err_times", collections.deque(maxlen=5))
+                    errs.append(time.time())
+                    if len(errs) == 5 and errs[-1] - errs[0] < 300:  # the same fault over and over: a fresh
+                        errs.clear()                                # start of the game clears whatever caused it
+                        try:
+                            self.recover_game("5 errors in 5 minutes")
+                        except Abort:
+                            raise
+                        except Exception as e2:
+                            self.log(f"Recovery error: {e2}", "err")
                     self.sleep(3)
         except Abort:
             pass
@@ -2038,6 +2047,8 @@ class Bot:
             drain = self.__dict__.setdefault("_walls_drain", {}).setdefault(self._last_name or "?", set())
             need = price or 1
             for c in ("gold", "elixir"):
+                if storage.get(c) is None:  # unreadable this time (a popup over the counter): no news either way
+                    continue
                 if c not in drain and have[c] >= trig:
                     drain.add(c)
                     self.log(f"Walls: {c} is at {have[c]:,} - buying walls with it until it's spent.", "ok")
@@ -3134,6 +3145,9 @@ class Bot:
                 pair = self.wall_hammers(self.shot()) if bb else self.upgrade_pair(self.shot())
                 if not pair:
                     self.sleep(0.4)
+            if bb and pair and cur != "gold" and len(pair) < 2:  # low-level Builder Base walls: gold (or a
+                self.back_to_village()                            # Wall Ring) only - not a fault
+                return self.log("BB walls: walls at this level only take Builder Gold - elixir waits.")
             if not pair or (cur != "gold" and len(pair) < 2):
                 return self.wall_fail("Upgrade More bar's Upgrade buttons not found", self.shot())
             btn = pair[0] if cur == "gold" else pair[1]
@@ -3447,7 +3461,7 @@ class Bot:
     def bb_surrender(self):
         """Elixir Farm: straight after the one troop - Surrender (End Battle once a star is in), then its Okay."""
         ok = None
-        for _ in range(3):  # a tap can land while the troop is still being placed: tap again
+        for _ in range(5):  # a tap can land while the troop is still being placed (or zoom is settling): again
             f = self.shot()
             k = f.shape[1] / 1920
             self.tap(self.find(f, "surrender_button") or (int(137 * k), int(750 * k)), 1.0)
@@ -3455,12 +3469,20 @@ class Bot:
             if ok:
                 break
         if not ok:
+            cv2.imwrite(os.path.join(BASE_DIR, "debug_bb_surrender.png"), self.shot())
             return self.log("Builder Base: the Surrender dialog didn't show - finishing the battle normally.", "warn")
         self.tap(ok, 2.0)
         self.log("Builder Base: 1 troop placed, surrendered.", "ok")
 
     def bb_deploy(self, cards):
-        a, b = (390, 380), (260, 600)  # left edge of the map: always outside the base, clear of the Boost buttons
+        # the battle opens zoomed in, where the left edge is inside the base's red border and nothing can be
+        # placed: zoom all the way out first (each stage, as long as a troop is waiting), then drop along the open
+        # tiles near the map's lower-left edge - outside any layout's border, clear of the Boost buttons
+        if any(c[2] != "hero" for c in cards):
+            zoom_out(self.adb, times=3)
+            touch_release(self.adb)
+            self.sleep(0.5)
+        a, b = (400, 500), (630, 690)
         for k, (x, y, kind, n) in enumerate(cards):
             self.tap((x, y), self.speed()[1])
             for i in range(n or 1):
@@ -5272,6 +5294,7 @@ class Tunnel:
         """Start cloudflared; the link only counts once the tunnel has REGISTERED with Cloudflare - the address is
         printed before that, and a PC whose network blocks the connection would hand out a dead link. HTTP/2 over
         TCP 443 gets through routers / firewalls / VPNs that block QUIC (UDP), cloudflared's default."""
+        self._kill_strays()  # earlier tunnels this app lost track of (closed mid-start, replaced): one at a time
         if not self._local_ok():
             log_file.warning(f"Phone view server isn't answering on port {self.port} - the Anywhere link would show "
                              "a Cloudflare error. Is another program using that port?")
@@ -5365,6 +5388,18 @@ class Tunnel:
                 log_file.warning(f"Tunnel: {e}")
                 st = None
                 time.sleep(30)
+
+    def _kill_strays(self):
+        """Stop every cloudflared started from OUR copy (same exe path) - only one tunnel is ever in use."""
+        try:
+            out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq cloudflared.exe", "/FO", "CSV", "/NH"],
+                                 capture_output=True, text=True, creationflags=NO_WINDOW, timeout=15).stdout
+        except Exception:
+            return
+        mine = os.path.normcase(os.path.abspath(self.exe))
+        for pid in re.findall(r'^"cloudflared\.exe","(\d+)"', out, re.M | re.I):
+            if os.path.normcase(_pid_image(pid) or "") == mine:
+                self._kill({"pid": pid})
 
     @staticmethod
     def _kill(st):
@@ -6503,7 +6538,7 @@ class App(tk.Tk):
                             self.tunnel = start()
                         else:
                             self.tunnel = None
-                            self.ui(lambda: self.public_label.config(text="🌍  Anywhere link: off (see log)",
+                            self.ui(lambda: self.public_label.config(text="Anywhere link: off (see log)",
                                                                     foreground=MUTED))
                     threading.Thread(target=fetch, daemon=True).start()
                 else:
@@ -6527,6 +6562,13 @@ class App(tk.Tk):
                     save_config(self.cfg)
             self.bg(shortcuts)
         self.after(3000, self._update_tick)
+
+        def blocked():
+            if pc_blocked():
+                log_file.warning(f"Blocked PC {sorted(pc_names())} - closing.")
+                self.ui(lambda: (messagebox.showerror("Loot Farmer", "Loot Farmer isn't available on this PC."),
+                                 self._close()))
+        self.bg(blocked)
 
     # --- helpers ---
     def emit(self, kind, data):
@@ -6638,11 +6680,11 @@ class App(tk.Tk):
             lb.bind("<Button-1>", lambda e: cmd())
             return lb
         if self.phone:
-            self.public_label = link("🌍  Anywhere link: starting…" if self.tunnel else "🌍  Anywhere link: off",
+            self.public_label = link("Anywhere link: starting…" if self.tunnel else "Anywhere link: off",
                                      lambda: self.public_url and self._copy(self.public_url, "Anywhere link"),
                                      BLUE if self.tunnel else MUTED)
-        link("🐞  Save debug report", self.save_report)
-        link("🕘  Switch version", self.pick_version)
+        link("Save debug report", self.save_report)
+        link("Switch version", self.pick_version)
         link("⟳  Restart the app", self.restart_app)
         tk.Frame(foot, bg=LINE, height=1).pack(fill="x", pady=S(10))
         conn = tk.Frame(foot, bg=SIDE)
@@ -6732,8 +6774,8 @@ class App(tk.Tk):
         self.planner_tab, self.planner = tabs["Upgrade planner"], None
         nb.bind("<<NotebookTabChanged>>", self._tab_changed)
         self._build_dashboard(tabs["Dashboard"])
-        self._build_setup(tabs["Setup"])
-        self._build_settings(tabs["Settings"])
+        self.setup_tab = tabs["Setup"]  # built on first visit (~150 table rows)
+        self.svars, self.settings_tab = {}, tabs["Settings"]  # built on first visit (~1.3 s of start-up)
         self._build_log(tabs["Log"])
 
     def rotation(self):
@@ -6754,8 +6796,8 @@ class App(tk.Tk):
 
     def fill_rot_menu(self):
         accs, on = self.rotation()
-        self.rot_btn.config(text=f"👥  Accounts in rotation: {len(on)} of {len(accs)}" if accs
-                            else "👥  Accounts in rotation: read the list first")
+        self.rot_btn.config(text=f"Accounts in rotation: {len(on)} of {len(accs)}" if accs
+                            else "Accounts in rotation: read the list first")
         m = self.rot_menu
         m.delete(0, "end")
         self.rot_vars = {}
@@ -6793,7 +6835,7 @@ class App(tk.Tk):
         on = bool(self.cfg["smart_farm"])
         if self.tune_var.get() != on:
             self.tune_var.set(on)
-        self.tune_lbl.config(text=("🧠  " if on else "") + self.tune_text(), fg=GOLD if on else MUTED)
+        self.tune_lbl.config(text=("Smart: " if on else "") + self.tune_text(), fg=GOLD if on else MUTED)
 
     def flip_tune(self):
         self.cfg["smart_farm"] = self.tune_var.get()  # the running bot shares this dict: takes effect at once
@@ -6940,7 +6982,7 @@ class App(tk.Tk):
                   style="BgMuted.TLabel").pack(side="left")
         ttk.Button(bar, text="Run setup check", style="Accent.TButton",
                    command=lambda: self.bg(self.setup_check)).pack(side="right")
-        tools = ttk.Menubutton(bar, text="🧰  Tools")
+        tools = ttk.Menubutton(bar, text="Tools")
         menu = tk.Menu(tools, tearoff=False)
         for label, cmd in (("Preview the emulator screen", self.preview_screen),
                            ("Read the troop bar (start a search first)", self.read_bar),
@@ -6967,7 +7009,7 @@ class App(tk.Tk):
             col.columnconfigure(0, weight=1)
 
         c = self.card(lcol, "Buttons", row=0, column=0, pady=S(0, 12))
-        self.btn_tree = self._tree(c, ("Button", "Status", "Match"), (250, 110, 70), len(BUTTONS))
+        self.btn_tree = self._tree(c, ("Button", "Status", "Match"), (250, 95, 60), len(BUTTONS))
         self.btn_tree.pack(fill="x")
         row = ttk.Frame(c, style="Flat.TFrame")
         row.pack(fill="x", pady=S(10, 0))
@@ -7243,10 +7285,10 @@ class App(tk.Tk):
             if new != self.public_url:
                 self.log(f"Anywhere link ready (click it in the sidebar to copy): {new}", "ok")
             self.public_url = new
-            self.public_label.config(text="🌍  Anywhere link  (click to copy)", foreground=BLUE)
+            self.public_label.config(text="Anywhere link  (click to copy)", foreground=BLUE)
         else:
             self.public_url = ""
-            self.public_label.config(text="🌍  Anywhere link: reconnecting…", foreground=AMBER)
+            self.public_label.config(text="Anywhere link: reconnecting…", foreground=AMBER)
 
     def _set_pill(self, ok):
         self.pill.config(text="●  Connected" if ok else "●  Offline", foreground=GREEN if ok else RED)
@@ -7565,6 +7607,11 @@ class App(tk.Tk):
                 fade(w, "bg", "bg", NAV_ON if on else SIDE)
             fade(ws[0]._mark, "bg", "bg", GOLD if on else SIDE, ms=240)
             ws[2].config(font=("Segoe UI", 11, "bold" if on else "normal"), fg=TEXT if on else "#b8bfce")
+        if tab is self.setup_tab and not hasattr(self, "btn_tree"):
+            self._build_setup(tab)
+            self.refresh_setup()
+        if tab is self.settings_tab and not self.svars:
+            self._build_settings(tab)
         if tab is self.planner_tab:
             if self.planner is None:
                 self.planner = PlannerTab(self, tab)
@@ -7724,6 +7771,8 @@ class App(tk.Tk):
 
     # --- setup tab ---
     def refresh_setup(self):
+        if not hasattr(self, "btn_tree"):  # Setup isn't built yet: it fills itself when first opened
+            return
         for t in (self.btn_tree, self.ocr_tree, self.pt_tree):
             keep = {i: t.set(i) for i in t.get_children()}
             t.delete(*t.get_children())
@@ -7732,7 +7781,7 @@ class App(tk.Tk):
             ok = os.path.exists(tpath(n))
             tag = "ok" if ok else "missing" if n in REQUIRED_BUTTONS else "optional"
             self.btn_tree.insert("", "end", iid=n, tags=(tag,),
-                                 values=(d, "✓ Ready" if ok else "✗ Missing" if tag == "missing" else "—  Not set",
+                                 values=(d.split("  - ")[0], "✓ Ready" if ok else "✗ Missing" if tag == "missing" else "—  Not set",
                                          self.btn_tree.keep.get(n, {}).get("Match", "")))
         for n, d in OCR_REGIONS:
             ok = n in self.cfg["ocr_regions"]
@@ -8104,16 +8153,16 @@ def pc_names():
     return {re.sub(r"[\s_]+", "-", n.strip().lower()).removesuffix(".local") for n in names if n}
 
 
-def pc_blocked():
+def pc_blocked(remote=True):
     """True if this PC is on the blocklist: the built-in one, blocked.txt in the folder, or blocked.txt on GitHub
-    (so a name can be added without a new version)."""
+    (so a name can be added without a new version). remote=False: local lists only (instant, before the window)."""
     lines = list(BLOCKED_PCS)
     try:
         lines += open(os.path.join(BASE_DIR, "blocked.txt"), encoding="utf-8").read().splitlines()
     except OSError:
         pass
     try:
-        lines += fetch("blocked.txt", timeout=6).decode("utf-8", "replace").splitlines()
+        lines += fetch("blocked.txt", timeout=6).decode("utf-8", "replace").splitlines() if remote else []
     except Exception:
         pass
     blocked = {re.sub(r"[\s_]+", "-", ln.split("#")[0].strip().lower()).removesuffix(".local") for ln in lines}
@@ -8266,7 +8315,7 @@ if __name__ == "__main__":
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
         except Exception:
             pass
-        if pc_blocked():
+        if pc_blocked(remote=False):  # GitHub's list is checked once the window is up (a slow network held it)
             log_file.warning(f"Blocked PC {sorted(pc_names())} - not starting.")
             tk.Tk().withdraw()
             messagebox.showerror("Loot Farmer", "Loot Farmer isn't available on this PC.")

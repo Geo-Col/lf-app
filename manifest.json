@@ -1,7 +1,7 @@
 {
- "version": 88,
+ "version": 89,
  "files": {
-  "bot.py": "3d3af6cb15475d338113844f8dfdc40883bd4af199434fda2eec90f27e8a9f6a",
+  "bot.py": "865d324a3d5eef344bee22e19e50886c29e30a74c393b2b27ff5b91f575d37c1",
   "setup.ps1": "3f4ed8e0b98b0fc30adf41469845bfef9c0f3fa68c5e7a0fc1d49e5a81cac766",
   "Setup.bat": "3d3ea502d691eccb7207f2d7388826a07c48f3f0c8eafa6c0a96df51b88bb8d3",
   "README.txt": "a9bea4013cfe83ff371ca9a7907c7270ab04aa592636bbe94e331ae32dac65c2",
