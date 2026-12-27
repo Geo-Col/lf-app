@@ -1,21 +1,16 @@
 # personal / machine-specific - never upload
 config.json
-bot.log
-cloudflared.log
-tunnel.json
-debug_wall.png
-# build outputs and big binaries
+logs/
+data/
+# build outputs, big binaries, developer tools
 *.zip
 __pycache__/
 _archive/
+backups/
+tools/
 cloudflared.exe
 Tesseract-OCR/
 platform-tools/
 manifest.json.tmp
 *.new
-backups/
 config.json.*
-wiki_build.log
-build_wiki_data.py
-groq_screens/
-debug_*.png
