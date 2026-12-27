@@ -8,7 +8,7 @@ import numpy as np
 
 from lootfarmer.config import DEPLOY_SPEEDS, LOG_DIR, log_file
 from lootfarmer.device import PAN_DIRS, fast_taps
-from lootfarmer.gamedata import card_deployed, fixed_path, icon_empty, path_point
+from lootfarmer.gamedata import card_deployed, fixed_path, icon_empty, path_point, smart_leave
 from lootfarmer.vision import damage_percent, troop_bar, white_number
 
 
@@ -78,7 +78,7 @@ class Battle:
         c = self.cfg
         start, best, streak, held = time.time(), 0, 0, False
         last_rise = last_read = start  # troops dead/stuck = damage stops rising while we can still read it
-        m = self.model() if c["smart_farm"] else None  # Smart farming: leave once looting is slower than average
+        m = self.model() if c["smart_farm"] else None  # Smart farming: leave once a new attack pays better
         abilities = list(getattr(self, "_ability_cards", [])) if c["hero_abilities"] else []
         while time.time() - start < c["battle_max_wait"]:
             if abilities and time.time() - start >= c["hero_ability_delay"]:
@@ -124,13 +124,8 @@ class Battle:
                 left = pts[-1][2] + pts[-1][3] if pts else 0
                 ago = next((q for q in reversed(pts) if pts[-1][0] - q[0] >= 10), None)
                 hold = 0 < c["keep_looting_left"] <= left and (ago is None or ago[2] + ago[3] > left)
-                if m and bt is not None:  # smart: the loot of the last 8 s against the average farming rate
-                    then = next((q for q in reversed(pts) if pts[-1][0] - q[0] >= 8), None)
-                    # (not before the first star, when the win bonus is worth more than ~8 s of farming)
-                    sure = False  # (smart: the surrender % isn't used)
-                    if then and pts[-1][0] >= 15 and (best >= 50 or m["bonus"] < m["rate"] * 8):
-                        now_rate = (then[2] + then[3] - pts[-1][2] - pts[-1][3]) / (pts[-1][0] - then[0])
-                        sure = now_rate < m["rate"]
+                if m and bt is not None:  # smart: instead of the surrender % and the 'play on' amount
+                    sure, hold = smart_leave(m, bt["curve"]), False
                 if sure and hold:
                     sure = False
                     if not held:
@@ -138,8 +133,8 @@ class Battle:
                         self.log(f"{dmg}% damage - {left / 1e6:.2f}M loot still on the base and still coming in: "
                                  "playing on.")
                 if sure and m and bt is not None:
-                    self.log(f"{dmg}% damage - looting {now_rate * 60 / 1e6:.2f}M a minute now, below the "
-                             f"{m['rate'] * 60 / 1e6:.2f}M a minute average: surrendering (smart).", "ok")
+                    self.log(f"{dmg}% damage - a new attack brings loot faster than staying "
+                             f"(~{m['rate'] * 60 / 1e6:.1f}M a minute): surrendering (smart).", "ok")
                     self._surrender_at = self.find(frame, "surrender_button")
                     bt["how"] = "smart"
                     break

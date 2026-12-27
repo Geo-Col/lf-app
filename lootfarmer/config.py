@@ -19,7 +19,7 @@ except ImportError:
 # ---------------------------------------------------------------------------
 # Paths, constants, config
 # ---------------------------------------------------------------------------
-APP_VERSION = 90  # bumped by `python bot.py --publish`; friends get an Update button when GitHub has a higher one
+APP_VERSION = 91  # bumped by `python bot.py --publish`; friends get an Update button when GitHub has a higher one
 APP_ID = "GeoCol.LootFarmer"  # Windows taskbar identity (window + Start menu / desktop shortcuts)
 UPDATE_REPO = "Geo-Col/lf-app"  # was Geo-Col/LootFarmer (GitHub redirects the old name)
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # the Loot Farmer folder
@@ -222,7 +222,7 @@ SETTINGS = [
     ]),
     ("Battle", "Deploying and surrendering.", [
         ("deploy_spells", "Also drop spells at the drop point", bool),
-        ("realism", "Realism mode (random placing)", bool),
+        ("realism", "Realism anti-ban (random placing)", bool),
         ("deploy_speed", "Troop & spell placing speed", tuple(DEPLOY_SPEEDS)),
         ("deploy_pan", "Camera corner before deploying", ("top-left", "top-right", "bottom-left", "bottom-right", "off")),
         ("hero_abilities", "Use hero abilities", bool),

@@ -282,7 +282,7 @@ class App(Dashboard, SetupPages, tk.Tk):
         bar.pack(fill="x", pady=S(0, 8))
         self.village = tk.StringVar(value=self.village_of(self.mode_var.get()))
         theme.Segmented(bar, self.village, [(v, v) for v, _ in VILLAGES], self.pick_village, size=10,
-                        padx=14).pack(side="left")
+                        padx=11).pack(side="left")
         self.opts = tk.Frame(bar, bg=BG)  # the chosen mode's own options, on the right
         self.opts.pack(side="right")
         self.mode_cards, self.mode_rows = {}, {}
@@ -300,9 +300,9 @@ class App(Dashboard, SetupPages, tk.Tk):
         self.opt_row, self.opt_vars = tk.Frame(self.opts, bg=BG), {}
         self.tune_row = tk.Frame(self.opts, bg=BG)  # (the switches for every attacking mode)
         for row, key, label, on, off in (
-                (self.tune_row, "realism", "Realism",
-                 "Realism mode on: troops go down at random spots along your line, in a varied order and rhythm.",
-                 "Realism mode off: troops are spread evenly along your line."),
+                (self.tune_row, "realism", "Realism anti-ban",
+                 "Realism anti-ban on: troops go down at random spots along your line, in a varied order and rhythm.",
+                 "Realism anti-ban off: troops are spread evenly along your line."),
                 (self.opt_row, "rotate_accounts", "Switch accounts",
                  "Account switching on: when every builder and the lab are busy, the next account takes over.",
                  "Account switching off: stays on this account (keeps its builders busy, farming in between)."),
@@ -318,11 +318,11 @@ class App(Dashboard, SetupPages, tk.Tk):
                 save_config(self.cfg)
                 self.log(on if v.get() else off, "ok")
             ttk.Checkbutton(row, text="  " + label, variable=v, command=flip,
-                            style="Bg.Switch.TCheckbutton").pack(side="left", padx=S(0, 14))
+                            style="Bg.Switch.TCheckbutton").pack(side="left", padx=S(0, 10))
         # which accounts take part in the rotation (Farm & Upgrade with switching, Fill & Switch)
         self.rot_row = tk.Frame(self.opts, bg=BG)
         self.rot_btn = ttk.Menubutton(self.rot_row, text="", style="TMenubutton")
-        self.rot_btn.pack(side="left", padx=S(0, 14))
+        self.rot_btn.pack(side="left", padx=S(0, 10))
         self.rot_menu = tk.Menu(self.rot_btn, tearoff=False, bg=CARD2, fg=TEXT, activebackground=CARD_HI,
                                 activeforeground=TEXT, selectcolor=GOLD, bd=0, postcommand=self.fill_rot_menu)
         self.rot_btn["menu"] = self.rot_menu
@@ -369,7 +369,7 @@ class App(Dashboard, SetupPages, tk.Tk):
 
     def fill_rot_menu(self):
         accs, on = self.rotation()
-        self.rot_btn.config(text=f"Accounts: {len(on)} of {len(accs)}    " if accs else "Accounts    ")
+        self.rot_btn.config(text=f"Accounts {len(on)}/{len(accs)}    " if accs else "Accounts    ")
         m = self.rot_menu
         m.delete(0, "end")
         self.rot_vars = {}

@@ -12,7 +12,7 @@ import numpy as np
 from lootfarmer.config import ATTACK_LOG, LOG_DIR, STATE_LABELS, STATES, log_file, pytesseract, save_config
 from lootfarmer.device import PAN_DIRS, pan_view, touch_release, zoom_out
 from lootfarmer.errors import Abort
-from lootfarmer.gamedata import farm_model, load_attacks, settings_tag, smart_min, smart_text
+from lootfarmer.gamedata import farm_model, load_attacks, settings_tag, smart_text
 from lootfarmer.vision import (
     GROQ_BLOCKED, GROQ_SCREENS, GROQ_W, LOOT_PROMPT, MONEY, RESCUE_PROMPT, STORAGE_PROMPT, _groq, as_int,
     digit_glyphs, groq_ask, like, ocr_number, panel_box, safe_button, screen_text, small_print, text_state, top_bar,
@@ -133,12 +133,15 @@ class Screens:
             self.emit("smart", smart_text(m))
 
     def model(self):
-        """farm_model() of this account's attacks (all accounts' while it has under 5 of its own), cached."""
-        if getattr(self, "_model", None) is None:
+        """farm_model() of this account's attacks (all accounts' while it has under 5 of its own), going by the
+        bases seen in this search too. The attacks are only read again after an attack or on another account."""
+        full = tuple(self.__dict__.get("_part", {}).get(self._last_name or "?", (False, False))[:2])
+        if getattr(self, "_model", None) is None or self._model_for != self._last_name:
+            self._model_for = self._last_name
             recs = load_attacks()[-400:]
             mine = [r for r in recs if r.get("account") == (self._last_name or "?")]
-            self._model = farm_model(mine if len(mine) >= 5 else recs) or False
-        return self._model or None
+            self._model = mine if len(mine) >= 5 else recs
+        return farm_model(self._model, full, (getattr(self, "_search", None) or {}).get("bases", ()))
 
     def add_lifetime(self, **gain):
         """Loot farmed, ever (kept in config.json): the dashboard's Lifetime loot card."""
@@ -519,11 +522,11 @@ class Screens:
             self._unreadable = 0
             m = self.model() if c["smart_farm"] else None
             if m:  # Smart farming: worth it if attacking beats the average loot / second (searching included)
-                need = smart_min(m)
-                if gold + elixir >= need:
+                need, worth = m["min"], sum((gold, elixir)[i] for i in m["use"])
+                if worth >= need:
                     return self.attack(gold, elixir)
                 self.log(f"Skip: gold {gold:,} / elixir {elixir:,} (smart: worth attacking from "
-                         f"{need / 1e6:.2f}M gold + elixir)")
+                         f"{need / 1e6:.2f}M {' + '.join(('gold', 'elixir')[i] for i in m['use'])})")
             else:
                 g_ok, e_ok = gold >= c["loot_gold_threshold"], elixir >= c["loot_elixir_threshold"]
                 if (g_ok and e_ok) if c["loot_require_both"] else (g_ok or e_ok):

@@ -303,41 +303,69 @@ def load_attacks():
     return out
 
 
-def farm_model(recs):
-    """What the last 40 attacks say: {'rate': loot (gold + elixir) a second over the whole attack cycle - searching,
-    the battle, home again; 't_att': seconds an attack takes from the moment it's chosen; 'share', 'bonus': what an
-    attack gets from a base offering L - share * L + bonus (the league win bonus); 'n'}. None with under 3."""
+def battle_loot(rec):
+    """(gold, elixir) taken off the base in a recorded battle: what it offered less what was still on it at the end.
+    (Not the storage's rise: a full storage doesn't rise, and that says nothing about the battle.) None if unread."""
+    for q in reversed(rec.get("curve") or []):
+        if q[2] is not None and q[3] is not None and q[2] <= rec["offered"][0] and q[3] <= rec["offered"][1]:
+            return rec["offered"][0] - q[2], rec["offered"][1] - q[3]
+    return None
+
+
+def farm_model(recs, full=(False, False), now=()):
+    """How to farm the most loot an hour, worked out from the last 100 attacks (40: the minimum jumped about). Only
+    a storage with room counts (full: gold / elixir is full). now: the bases seen in the search going on - 'min' goes by
+    the last 25 bases seen, so it comes down at once when there's little loot about. {'min': the least useful loot a base must offer, 'rate': the loot a second that
+    plan brings over the whole cycle - searching, the battle, home again, 'bonus': the league's win bonus (50%
+    damage), 'share': how much of a base's loot an attack takes, 'n'}. None with under 3 attacks."""
     recs = [r for r in recs if r.get("gain") and r.get("offered") and None not in r["offered"] and r.get("time")
-            and r.get("home") and 0 < r["home"] - r["time"] < 400][-40:]
-    if len(recs) < 3:
+            and r.get("home") and 0 < r["home"] - r["time"] < 400][-100:]
+    got = [(r, battle_loot(r)) for r in recs]
+    got = [(r, x) for r, x in got if x]
+    if len(got) < 3:
         return None
     med = lambda xs, d: sorted(xs)[len(xs) // 2] if xs else d
-    around = med([r["t0"] - q["home"] for q, r in zip(recs, recs[1:]) if r.get("t0") and 0 < r["t0"] - q["home"] < 120],
-                 20)  # home again -> the next search started
-    t_att = med([r["home"] - r["time"] for r in recs], 60) + around
-    gains = [r["gain"][0] + r["gain"][1] for r in recs]
-    offers = [sum(r["offered"]) for r in recs]
-    cycle = sum((r.get("search_s") or 0) + r["home"] - r["time"] + around for r in recs)
-    mx, my = sum(offers) / len(offers), sum(gains) / len(gains)
-    var = sum((x - mx) ** 2 for x in offers)
-    share = sum((x - mx) * (y - my) for x, y in zip(offers, gains)) / var if var else (my / mx if mx else 0.7)
-    share = min(1.5, max(0.2, share))
-    return {"rate": sum(gains) / cycle, "t_att": t_att, "share": share, "bonus": max(0.0, my - share * mx),
-            "n": len(recs)}
+    use = [i for i in (0, 1) if not full[i]] or [0, 1]
+    offers = sum(r["offered"][i] for r, _ in got for i in use)
+    share = min(1.0, max(0.2, sum(x[i] for _, x in got for i in use) / offers)) if offers else 0.6
+    won = [r["gain"][i] - x[i] for r, x in got for i in (0, 1) if r["curve"][-1][1] >= 50 and r["gain"][i] > 0]
+    bonus = max(0, med(won, 0)) * len(use)  # the same for gold and for elixir, on every win
+    wins = sum(r["curve"][-1][1] >= 50 for r, _ in got) / len(got)
+    battle = med([r["home"] - r["time"] for r in recs], 60)
+    search = [(len(r.get("bases") or [0]), r["search_s"]) for r in recs if r.get("search_s")]
+    first = med([s for n, s in search if n == 1], 13)
+    skip = max(3, med([(s - first) / (n - 1) for n, s in search if n > 1], 9))  # one more base
+    seen = [b for r in recs for b in r.get("bases") or [r["offered"]]] + list(now)
+    seen = sorted(sum(b[i] for i in use) for b in seen[-25:] if None not in b)
+    best = (0, 0)
+    for k in range(int(len(seen) * 0.75) + 1):  # 'attack from seen[k] up' (never pickier than 1 base in 4)
+        good = seen[k:]
+        t = first + skip * (len(seen) / len(good) - 1) + battle
+        best = max(best, ((share * sum(good) / len(good) + bonus * wins) / t, seen[k] if k else 0))
+    return {"rate": best[0], "min": best[1], "bonus": bonus, "share": share, "n": len(got), "use": use}
 
 
 def smart_text(m):
     if not m:
         return "ON · learning: it decides by itself after 3 attacks (your own settings until then)"
-    per_min = lambda v: f"{v * 60 / 1e6:.1f}M"
-    return (f"ON · attacks bases worth {smart_min(m) / 1e6:.2f}M+ · leaves when looting < {per_min(m['rate'])}/min · "
-            f"~{m['rate'] * 3600 / 1e6:.0f}M/h ({m['n']} attacks)")
+    what = {(0,): " gold", (1,): " elixir"}.get(tuple(m["use"]), "")
+    return (f"ON · attacks bases worth {m['min'] / 1e6:.2f}M+{what} · leaves after 50% once loot slows · "
+            f"~{m['rate'] * 3600 / 1e6:.0f}M/h expected ({m['n']} attacks)")
 
 
-def smart_min(m):
-    """The least gold + elixir a base must offer to beat the farming rate: what attacking it would bring
-    (share * L + bonus) against what the same time brings on average (rate * the attack's time)."""
-    return max(0.0, (m["rate"] * m["t_att"] - m["bonus"]) / m["share"])
+def smart_leave(m, curve):
+    """Time to surrender? curve: [[seconds, damage %, gold left, elixir left], ...]. Not before 50% damage (seen
+    twice: the win bonus is worth more than any other few seconds) - then as soon as the last ~3 s brought less
+    than a new attack would. No win bonus to wait for: the same from 15 s in."""
+    if len(curve) < 2 or not (min(curve[-1][1], curve[-2][1]) >= 50
+                              or curve[-1][0] >= 15 and m["bonus"] < m["rate"] * 8):
+        return False
+    pts = [q for q in curve if q[2] is not None and q[3] is not None]
+    if not pts or curve[-1][0] - pts[-1][0] > 4:
+        return curve[-1][1] >= 50  # the loot can't be read: the win is in, go
+    then = next((q for q in reversed(pts) if pts[-1][0] - q[0] >= 2.5), None)
+    return bool(then) and (sum(then[2 + i] - pts[-1][2 + i] for i in m["use"])
+                           / (pts[-1][0] - then[0]) < m["rate"])
 
 
 def available_slots(frame, kind):

@@ -1,6 +1,5 @@
 """python bot.py --selftest"""
 import os
-import random
 import shutil
 import struct
 import tempfile
@@ -15,7 +14,7 @@ from lootfarmer.config import DEFAULTS, HAVE_TESS, pytesseract
 from lootfarmer.device import decode_raw
 from lootfarmer.gamedata import (
     count_of, export_items, farm_model, fixed_path, icon_empty, infer_discount, is_wall, level_for_price, name_match,
-    parcel_json, path_point, smart_min, walls_left, wiki_data, wiki_key)
+    parcel_json, path_point, smart_leave, walls_left, wiki_data, wiki_key)
 from lootfarmer.remote import phone_value
 from lootfarmer.vision import Vision, digit_glyphs, ocr_number, panel_box, read_digit_blobs, safe_button
 
@@ -62,18 +61,22 @@ def selftest():
     assert fixed_path({"deploy_point": [1, 2]}, "deploy_line") == [[1, 2], [1, 2]]
     assert fixed_path({"deploy_line": pth, "deploy_point": [9, 9]}, "deploy_line") == pth
     assert fixed_path({}, "deploy_line_2") == []
-    # Smart farming on made-up attacks: each takes 30% of what the base offers + a 400k win bonus; an attack takes
-    # 90 s (40 s battle + 50 s home again -> next search), after 10 s of searching
-    rng, recs = random.Random(1), []
-    for i in range(20):
-        g, e = rng.randrange(300_000, 2_000_000), rng.randrange(300_000, 2_000_000)
-        recs.append({"t0": i * 100, "time": i * 100 + 10, "home": i * 100 + 50, "search_s": 10, "offered": [g, e],
-                     "gain": [int(g * 0.3) + 200_000, int(e * 0.3) + 200_000, 0], "curve": [[1, 1, g, e]]})
+    # Smart farming on made-up attacks: each takes 60% of the loot + a 600k win bonus in 50 s; 10 s to the first base,
+    # 10 s for each one more. Half the bases are poor (0.4M), half rich (3M): the rich ones only are worth it
+    recs = [{"t0": i * 100, "time": i * 100 + 20, "home": i * 100 + 70, "search_s": 20, "offered": [1_500_000] * 2,
+             "bases": [[200_000] * 2, [1_500_000] * 2], "gain": [1_200_000] * 2, "curve": [[30, 55, 600_000, 600_000]]}
+            for i in range(20)]
+    recs.append(dict(recs[0], search_s=10, bases=[[1_500_000] * 2]))
     m = farm_model(recs)
-    assert abs(m["share"] - 0.3) < 0.01 and abs(m["bonus"] - 400_000) < 5_000 and m["t_att"] == 90, m
-    want = sum(r["gain"][0] + r["gain"][1] for r in recs) / (20 * (10 + 40 + 50))  # loot / s over the whole cycle
-    assert abs(m["rate"] - want) < 1 and abs(smart_min(m) - (want * 90 - m["bonus"]) / m["share"]) < 1
+    assert m["min"] == 3_000_000 and abs(m["share"] - 0.6) < 0.01 and m["bonus"] == 600_000, m
+    full = farm_model([dict(r, gain=[0, 1_200_000]) for r in recs], (True, False))  # gold full: only elixir counts
+    assert full["use"] == [1] and full["min"] == 1_500_000 and full["bonus"] == 300_000 and full["share"] == m["share"], full
+    assert farm_model(recs, now=[[300_000] * 2] * 60)["min"] <= 600_000, "nothing rich about now: take what there is"
     assert farm_model(recs[:2]) is None
+    slow = [[t, d, 900_000, 900_000 - t * 1000] for t, d in ((20, 45), (23, 49), (24, 50), (27, 51))]
+    assert not smart_leave(m, slow[:3]) and smart_leave(m, slow)  # only once 50% has been seen twice
+    assert not smart_leave(m, [[t, 55, 9e5, 3e6 - t * 90_000] for t in (20, 23, 26)]), "loot still pouring in"
+    assert smart_leave(m, [[t, 52, None, None] for t in (20, 23, 26)]), "loot can't be read: the win is in"
     # the phone may only set gameplay settings, each with a value of its type
     assert phone_value("hero_abilities", False) is False and phone_value("loot_gold_threshold", 900000.0) == 900000
     assert phone_value("deploy_speed", "Slow") == "Slow" and phone_value("surrender_damage_threshold", 60) == 60.0
